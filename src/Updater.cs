@@ -101,7 +101,13 @@ namespace StickTwin
 
         public static void CleanUp(string exe)
         {
-            foreach (var f in new[] { exe + ".old", exe + ".new" }) try { File.Delete(f); } catch (Exception) { }
+            try { File.Delete(exe + ".new"); } catch (Exception) { }
+            // The version just replaced can take a moment to let go of its file.
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                for (int i = 0; i < 10; i++)
+                    try { File.Delete(exe + ".old"); return; } catch (Exception) { System.Threading.Thread.Sleep(500); }
+            });
         }
     }
 }

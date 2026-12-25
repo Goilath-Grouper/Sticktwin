@@ -63,13 +63,14 @@ static class Tests
     static void Launch(string dir, string app)
     {
         string exe = Path.Combine(dir, "StickTwin.exe"), fresh = exe + ".new";
-        File.Copy(app, exe, true); File.Copy(app, fresh, true);
+        File.Copy(app, exe, true);
         var p = Process.Start(new ProcessStartInfo(exe) { UseShellExecute = false });
         string title = Title(p); Ok(title.StartsWith("StickTwin – USB"), "app opens: '" + title + "'");
-        Updater.Swap(exe, fresh); Ok(File.Exists(exe) && File.Exists(exe + ".old") && !File.Exists(fresh), "swapped while running");
+        File.Copy(app, fresh, true); Updater.Swap(exe, fresh); Ok(File.Exists(exe) && File.Exists(exe + ".old") && !File.Exists(fresh), "swapped while running");
         var q = Process.Start(new ProcessStartInfo(exe, "--updated") { UseShellExecute = false });
         Thread.Sleep(2000); p.CloseMainWindow(); if (!p.WaitForExit(15000)) p.Kill();
         title = Title(q); Ok(title.StartsWith("StickTwin – USB"), "updated copy takes over: '" + title + "'");
+        for (int i = 0; i < 20 && File.Exists(exe + ".old"); i++) Thread.Sleep(500);
         Ok(!File.Exists(exe + ".old"), "old copy cleaned up");
         q.CloseMainWindow(); if (!q.WaitForExit(15000)) q.Kill();
     }

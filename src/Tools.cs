@@ -40,8 +40,10 @@ namespace StickTwin
             {
                 bool raw = ImageFile.KindOf(j.File) == ImageKind.Raw; int ss = j.To[0].SectorSize;
                 long len = ImageFile.Measure(j.File, j.Password, progress, cancel);
-                using (var look = ImageFile.Open(j.File, j.Password, len, ss)) info = SourceInfo.Look(look, raw, j.Options.UsedOnly);
+                if (!raw) using (var look = ImageFile.Open(j.File, j.Password, len, ss)) info = SourceInfo.Look(look, false, false);
+                else info = null;
                 from = ImageFile.Open(j.File, j.Password, len, ss);
+                try { info = info ?? SourceInfo.Look(from, true, j.Options.UsedOnly); } catch { from.Dispose(); throw; }
             }
             var dests = new List<Dest>();
             using (from)

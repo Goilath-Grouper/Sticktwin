@@ -56,7 +56,7 @@ Function ${un}WaitForClose
   System::Call 'kernel32::OpenMutexW(i 0x100000, i 0, w "${MUTEX}") p .r0'
   ${If} $0 P<> 0
     System::Call 'kernel32::CloseHandle(p r0)'
-    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "StickTwin is open. Let any copy finish, close it, then click Retry." /SD IDCANCEL IDRETRY again
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "StickTwin is open. Let any copy finish, close it, then click Retry.$\r$\n$\r$\nIf you can't see it, look for its icon near the clock, right-click it and choose Exit." /SD IDCANCEL IDRETRY again
     SetErrorLevel 3
     Quit
   ${EndIf}
@@ -213,4 +213,9 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\StickTwin.lnk"
   Delete "$DESKTOP\StickTwin.lnk"
   DeleteRegKey HKLM "${KEY}"
+  nsExec::Exec '"$SYSDIR\schtasks.exe" /delete /f /tn "StickTwin background"'
+  Pop $0
+  SetShellVarContext current
+  Delete "$APPDATA\StickTwin\settings.json"
+  RMDir "$APPDATA\StickTwin"
 SectionEnd

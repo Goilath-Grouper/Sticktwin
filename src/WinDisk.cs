@@ -14,6 +14,7 @@ namespace StickTwin
     public class UsbDrive
     {
         public int Number;
+        public string Key { get { return Name + "|" + Serial + "|" + Size; } }
         public string Name = "", Serial = "", Letters = "";
         public long Size;
         public int SectorSize = 512;
@@ -37,6 +38,14 @@ namespace StickTwin
         ISource OpenSource(UsbDrive d, out bool inUse);
         ITarget OpenTarget(UsbDrive d);
         void KeepAwake(bool on);
+        /// <summary>Waits for Windows to open the drive, gives it a letter if it has none, and returns that folder (or null).</summary>
+        string Folder(UsbDrive d);
+        void Format(UsbDrive d, string system, string label);
+        void StretchNtfs(UsbDrive d);
+        bool IsWindowsIso(string iso);
+        void MakeWindowsUsb(string iso, UsbDrive d, bool verify, IProgress<Progress> progress, CancellationToken cancel);
+        /// <summary>Null when it's safe to unplug, otherwise the reason it isn't.</summary>
+        string Eject(UsbDrive d);
     }
 
     static class Native
@@ -84,6 +93,30 @@ namespace StickTwin
         public static extern uint SetThreadExecutionState(uint f);
         [DllImport("kernel32.dll")]
         public static extern uint SetErrorMode(uint m);
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool SetVolumeMountPointW(string root, string vol);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool FlushFileBuffers(SafeFileHandle h);
+
+        [StructLayout(LayoutKind.Sequential)] public struct InterfaceData { public int Size; public Guid Class; public int Flags; public IntPtr Reserved; }
+        [StructLayout(LayoutKind.Sequential)] public struct DevInfo { public int Size; public Guid Class; public uint Inst; public IntPtr Reserved; }
+        [DllImport("setupapi.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        public static extern IntPtr SetupDiGetClassDevsW(ref Guid c, string e, IntPtr w, uint flags);
+        [DllImport("setupapi.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool SetupDiEnumDeviceInterfaces(IntPtr set, IntPtr info, ref Guid c, uint i, ref InterfaceData d);
+        [DllImport("setupapi.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool SetupDiGetDeviceInterfaceDetailW(IntPtr set, ref InterfaceData d, IntPtr detail, int size, out int need, ref DevInfo info);
+        [DllImport("setupapi.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool SetupDiDestroyDeviceInfoList(IntPtr set);
+        [DllImport("cfgmgr32.dll")]
+        public static extern int CM_Get_Parent(out uint parent, uint node, int flags);
+        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
+        public static extern int CM_Request_Device_EjectW(uint node, out int veto, StringBuilder name, int len, int flags);
 
         public static SafeFileHandle Open(string path, uint access, uint flags)
         {
@@ -99,7 +132,7 @@ namespace StickTwin
     /// <summary>Raw, unbuffered access to a disk, using page-aligned memory as Windows requires.</summary>
     public sealed class RawDisk : ISource, ITarget
     {
-        const int MaxBadSectors = 2000;
+        public long MaxBad = 2000;
         readonly SafeFileHandle h; IntPtr mem; readonly List<SafeFileHandle> locks; readonly bool forWrite, borrowed;
         public long Length { get; private set; }
         public int SectorSize { get; private set; }
@@ -164,19 +197,19 @@ namespace StickTwin
                     if (e == 0) continue;
                     if (!IsBadSpot(e)) throw Explain(e, false);
                     Array.Clear(buf, s, SectorSize);
-                    if (++BadSectors > MaxBadSectors)
+                    if (++BadSectors > MaxBad)
                         throw new CloneException("This USB has too many damaged spots to copy reliably. It's probably failing.");
                 }
             }
         }
 
-        public void Write(long offset, byte[] buf, int count)
+        public void Write(long offset, byte[] buf, int from, int count)
         {
             for (int at = 0; at < count; )
             {
                 int c = Math.Min(Cloner.Chunk, count - at), put;
                 int e = Seek(offset + at); if (e != 0) throw Explain(e, true);
-                Marshal.Copy(buf, at, mem, c);
+                Marshal.Copy(buf, from + at, mem, c);
                 if (!Native.WriteFile(h, mem, c, out put, IntPtr.Zero)) throw Explain(Marshal.GetLastWin32Error(), true);
                 if (put != c) throw new CloneException("The target USB stopped accepting data. It may be full, faulty or unplugged.");
                 at += c;
@@ -224,7 +257,7 @@ namespace StickTwin
         /// <summary>7 = USB, 12 = SD card. Internal disks are never listed. The tests pass 15, a virtual disk.</summary>
         public WindowsDrives(params int[] buses) { this.buses = buses.Length > 0 ? buses : new[] { 7, 12 }; Native.SetErrorMode(0x8001); }   // no "insert a disk" pop-ups for empty card readers
 
-        class Volume { public string Path; public List<string> Mounts = new List<string>(); public HashSet<int> Disks; }
+        class Vol { public string Path; public List<string> Mounts = new List<string>(); public HashSet<int> Disks; }
 
         static HashSet<int> DisksOfVolume(string volPath)
         {
@@ -241,9 +274,9 @@ namespace StickTwin
             return set;
         }
 
-        static List<Volume> Volumes()
+        static List<Vol> Volumes()
         {
-            var list = new List<Volume>();
+            var list = new List<Vol>();
             var sb = new StringBuilder(260);
             IntPtr f = Native.FindFirstVolumeW(sb, sb.Capacity);
             if (f == new IntPtr(-1)) throw new CloneException("Windows couldn't list its drives, so it isn't safe to continue.");
@@ -251,7 +284,7 @@ namespace StickTwin
             {
                 do
                 {
-                    var v = new Volume { Path = sb.ToString() };
+                    var v = new Vol { Path = sb.ToString() };
                     var c = new char[2048]; int need;
                     if (Native.GetVolumePathNamesForVolumeNameW(v.Path, c, c.Length, out need))
                         v.Mounts = new string(c, 0, Math.Min(need, c.Length)).Split('\0').Where(s => s != "").ToList();
@@ -374,5 +407,231 @@ namespace StickTwin
         }
 
         public void KeepAwake(bool on) { Native.SetThreadExecutionState(on ? 0x80000001u : 0x80000000u); }
+
+        // ---- running Windows' own tools
+        static string System32(string exe) { return Path.Combine(Environment.SystemDirectory, exe); }
+        static int RunTool(string exe, string args, out string output, Dictionary<string, string> env = null, CancellationToken cancel = default(CancellationToken), Action tick = null)
+        {
+            var i = new System.Diagnostics.ProcessStartInfo(exe, args) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+            if (env != null) foreach (var e in env) i.EnvironmentVariables[e.Key] = e.Value;
+            using (var p = System.Diagnostics.Process.Start(i))
+            {
+                var o = p.StandardOutput.ReadToEndAsync(); var x = p.StandardError.ReadToEndAsync();
+                while (!p.WaitForExit(300))
+                {
+                    if (tick != null) tick();
+                    if (cancel.IsCancellationRequested) { try { p.Kill(); } catch (InvalidOperationException) { } p.WaitForExit(); cancel.ThrowIfCancellationRequested(); }
+                }
+                output = o.Result + x.Result; return p.ExitCode;
+            }
+        }
+        static void DiskPart(params string[] lines)
+        {
+            string file = Path.Combine(Path.GetTempPath(), "sticktwin-" + Guid.NewGuid().ToString("N") + ".txt"), o;
+            try
+            {
+                File.WriteAllLines(file, lines, Encoding.ASCII);
+                using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read))      // nobody can change it while it runs
+                {
+                    var now = File.ReadAllLines(file); if (!now.SequenceEqual(lines)) throw new CloneException("The drive couldn't be prepared.");
+                    if (RunTool(System32("diskpart.exe"), "/s \"" + file + "\"", out o) != 0)
+                        throw new CloneException("Windows couldn't finish preparing the drive. " + (o.Trim().Split('\n').LastOrDefault() ?? "").Trim());
+                }
+            }
+            finally { try { File.Delete(file); } catch (IOException) { } }
+        }
+
+        class Piece { public string Path; public List<string> Mounts; public int Number; public long Start; }
+        List<Piece> Pieces(UsbDrive d)
+        {
+            var l = new List<Piece>();
+            foreach (var v in Volumes().Where(v => v.Disks.Contains(d.Number)))
+                using (var h = Native.Open(v.Path.TrimEnd('\\'), 0, 0))
+                {
+                    var b = new byte[12]; var x = new byte[8 + 24 * 8]; if (h.IsInvalid) continue;
+                    var p = new Piece { Path = v.Path, Mounts = v.Mounts };
+                    if (Native.Ioctl(h, 0x2D1080, b)) p.Number = BitConverter.ToInt32(b, 8);
+                    if (Native.Ioctl(h, 0x560000, x)) p.Start = BitConverter.ToInt64(x, 16);
+                    l.Add(p);
+                }
+            return l.OrderBy(p => p.Start).ToList();
+        }
+
+        public string Folder(UsbDrive d)
+        {
+            for (int i = 0; i < 40; i++)
+            {
+                var p = Pieces(d).FirstOrDefault();
+                if (p != null)
+                {
+                    var m = p.Mounts.FirstOrDefault(x => x.Length == 3);
+                    if (m == null && i >= 8)
+                    {
+                        var used = DriveInfo.GetDrives().Select(x => char.ToUpperInvariant(x.Name[0])).ToList();
+                        char c = "EFGHIJKLMNOPQRSTUVWXYZ".FirstOrDefault(x => !used.Contains(x));
+                        if (c != 0 && Native.SetVolumeMountPointW(c + ":\\", p.Path)) m = c + ":\\";
+                    }
+                    if (m != null) { try { if (new DriveInfo(m).IsReady) return m; } catch (IOException) { } }
+                }
+                Thread.Sleep(400);
+            }
+            return null;
+        }
+
+        public void Format(UsbDrive d, string system, string label)
+        {
+            label = Fat32Maker.Label(label); bool huge = d.Size > 0xFFFFFFFFL * d.SectorSize;
+            if (huge && system == "FAT32") throw new CloneException("This drive is too big for FAT32. Pick exFAT or NTFS.");
+            using (var t = OpenTarget(d))
+            {
+                Put.Zeros(t, 0, 1 << 20); Put.Zeros(t, (t.Capacity / (1 << 20) - 1) * (1 << 20), 1 << 20);
+                if (!huge)
+                {
+                    // Always starts out as a valid FAT32 drive, so Windows never pops up "you need to format this disk".
+                    Fat32Maker.WriteTable(t, (byte)(system == "FAT32" ? 0x0C : 0x07)); Fat32Maker.Format(t, label);
+                }
+            }
+            if (system != "FAT32")
+            {
+                if (!huge) Folder(d);
+                Recheck(d);
+                var s = new List<string> { "select disk " + d.Number };
+                if (huge) s.AddRange(new[] { "clean", "convert gpt", "create partition primary" }); else s.Add("select partition 1");
+                s.Add("format fs=" + (system == "NTFS" ? "ntfs" : "exfat") + " quick" + (label == "" ? "" : " label=\"" + label + "\""));
+                DiskPart(s.ToArray());
+            }
+            Folder(d);
+        }
+
+        public void StretchNtfs(UsbDrive d)
+        {
+            Folder(d); Recheck(d);
+            var p = Pieces(d).LastOrDefault(); if (p == null || p.Number < 1) throw new CloneException("Windows hasn't opened the drive.");
+            DiskPart("select disk " + d.Number, "select partition " + p.Number, "extend filesystem");
+        }
+
+        // ---- Windows install USBs
+        class Iso : IDisposable
+        {
+            readonly string path; readonly bool ours; public string Root;
+            static string Shell(string cmd, string path)
+            {
+                string o; RunTool(System32(@"WindowsPowerShell\v1.0\powershell.exe"), "-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"" + cmd + "\"", out o, new Dictionary<string, string> { { "STICKTWIN_ISO", path } });
+                return o.Trim();
+            }
+            public Iso(string path)
+            {
+                this.path = Path.GetFullPath(path);
+                const string get = "$p=$env:STICKTWIN_ISO; ";
+                ours = Shell(get + "(Get-DiskImage -ImagePath $p).Attached", this.path) != "True";
+                string o = Shell(get + (ours ? "Mount-DiskImage -ImagePath $p -StorageType ISO -Access ReadOnly | Out-Null; " : "") + "for($i=0;$i -lt 20;$i++){$l=(Get-DiskImage -ImagePath $p | Get-Volume).DriveLetter; if($l){break}; Start-Sleep -Milliseconds 300}; 'LETTER='+$l", this.path);
+                int k = o.LastIndexOf("LETTER="); if (k < 0 || o.Length < k + 8 || !char.IsLetter(o[k + 7])) { Dispose(); throw new CloneException("Windows couldn't open this ISO. It may be damaged."); }
+                Root = o[k + 7] + ":\\";
+            }
+            public bool IsWindows { get { return File.Exists(Root + @"sources\boot.wim") && Directory.Exists(Root + @"efi\boot") && new[] { "wim", "esd", "swm" }.Any(x => File.Exists(Root + @"sources\install." + x)); } }
+            public void Dispose() { if (ours) Shell("Dismount-DiskImage -ImagePath $env:STICKTWIN_ISO | Out-Null", path); }
+        }
+        public bool IsWindowsIso(string iso) { using (var i = new Iso(iso)) return i.IsWindows; }
+
+        /// <summary>FAT32 can't hold files of 4 GB or more, so bigger Windows images are split. The tests lower this.</summary>
+        internal long SplitOver = 0xFFFFFFFFL; internal int SplitMB = 3800;
+
+        public void MakeWindowsUsb(string iso, UsbDrive d, bool verify, IProgress<Progress> progress, CancellationToken cancel)
+        {
+            using (var i = new Iso(iso))
+            {
+                if (!i.IsWindows) throw new CloneException("This isn't a Windows install ISO.");
+                var files = Directory.GetFiles(i.Root, "*", SearchOption.AllDirectories).Select(f => new FileInfo(f)).ToList();
+                string wim = i.Root + @"sources\install.wim";
+                Func<FileInfo, bool> split = f => f.Length > SplitOver && f.FullName.Equals(wim, StringComparison.OrdinalIgnoreCase);
+                if (files.Any(f => f.Length > SplitOver && !split(f))) throw new CloneException("This ISO has a file too big for a start-up USB. Nothing was erased.");
+                long total = files.Sum(f => f.Length);
+                if (total + (total >> 5) + (64L << 20) > d.Size) throw new CloneException("The target USB is too small. This needs about " + Text.Size(total + (total >> 4)) + ". Nothing was erased.");
+                if (d.Size > 0xFFFFFFFFL * d.SectorSize) throw new CloneException("Pick a USB smaller than 2 TB for this. Nothing was erased.");
+                cancel.ThrowIfCancellationRequested();
+                Format(d, "FAT32", "WINDOWS");
+                string to = Folder(d); if (to == null) throw new CloneException("Windows didn't open the USB after formatting it. Unplug it, plug it back in and try again.");
+                Recheck(d);
+                var m = new Meter("Copying Windows setup", progress); long done = 0; var b = new byte[1 << 20];
+                foreach (var f in files)
+                {
+                    string at = Path.Combine(to, f.FullName.Substring(i.Root.Length)); Directory.CreateDirectory(Path.GetDirectoryName(at));
+                    if (split(f))
+                    {
+                        string o; string dir = Path.GetDirectoryName(at); long before = done;
+                        int code = RunTool(System32("dism.exe"), "/English /Split-Image /ImageFile:\"" + f.FullName + "\" /SWMFile:\"" + Path.Combine(dir, "install.swm") + "\" /FileSize:" + SplitMB, out o, null, cancel,
+                            () => { try { m.Report(before + Math.Min(f.Length, new DirectoryInfo(dir).GetFiles("install*.swm").Sum(x => x.Length)), total); } catch (IOException) { } });
+                        if (code != 0) throw new CloneException("Windows couldn't split its big install file for this USB (code " + code + ").");
+                        done += f.Length; continue;
+                    }
+                    using (var s = f.OpenRead()) using (var w = File.Create(at))
+                    {
+                        int n; while ((n = s.Read(b, 0, b.Length)) > 0) { cancel.ThrowIfCancellationRequested(); w.Write(b, 0, n); done += n; m.Report(done, total); }
+                    }
+                }
+                // Closing the drive writes everything out, and makes the check read the stick instead of memory.
+                foreach (var v in Volumes().Where(v => v.Disks.Contains(d.Number)))
+                {
+                    var l = Lock(v.Path, true, 20); if (l == null) { using (var h = Native.Open(v.Path.TrimEnd('\\'), Native.GENERIC_READ | Native.GENERIC_WRITE, 0)) if (!Native.FlushFileBuffers(h)) throw new CloneException("The USB didn't finish writing. Try again."); continue; }
+                    Native.Ioctl(l, 0x90020); l.Dispose();
+                }
+                if (!verify) return;
+                to = Folder(d) ?? to; m = new Meter("Checking the copy", progress); done = 0; var c = new byte[b.Length];
+                foreach (var f in files)
+                {
+                    if (!split(f))
+                        using (var s = f.OpenRead()) using (var w = File.OpenRead(Path.Combine(to, f.FullName.Substring(i.Root.Length))))
+                        {
+                            if (s.Length != w.Length) throw new CloneException("The copy doesn't match the ISO (" + f.Name + "). Don't rely on this USB.");
+                            for (long k = 0; k < s.Length; k += b.Length)
+                            {
+                                cancel.ThrowIfCancellationRequested(); int n = Streams.Fill(s, b, b.Length); if (Streams.Fill(w, c, c.Length) != n) throw new CloneException("The copy doesn't match the ISO (" + f.Name + ").");
+                                for (int q = 0; q < n; q++) if (b[q] != c[q]) throw new CloneException("The copy doesn't match the ISO (" + f.Name + "). Don't rely on this USB.");
+                                m.Report(done + k + n, total);
+                            }
+                        }
+                    done += f.Length;
+                }
+            }
+        }
+
+        // ---- safe eject
+        internal static uint DeviceNode(int number)
+        {
+            var disk = new Guid("53f56307-b6bf-11d0-94f2-00a0c91efb8b");
+            IntPtr set = Native.SetupDiGetClassDevsW(ref disk, null, IntPtr.Zero, 0x12); if (set == new IntPtr(-1)) return 0;
+            try
+            {
+                for (uint i = 0; ; i++)
+                {
+                    var f = new Native.InterfaceData(); f.Size = Marshal.SizeOf(typeof(Native.InterfaceData));
+                    if (!Native.SetupDiEnumDeviceInterfaces(set, IntPtr.Zero, ref disk, i, ref f)) return 0;
+                    var v = new Native.DevInfo(); v.Size = Marshal.SizeOf(typeof(Native.DevInfo)); int need;
+                    IntPtr m = Marshal.AllocHGlobal(4096);
+                    try
+                    {
+                        Marshal.WriteInt32(m, IntPtr.Size == 8 ? 8 : 6);
+                        if (!Native.SetupDiGetDeviceInterfaceDetailW(set, ref f, m, 4096, out need, ref v)) continue;
+                        using (var h = Native.Open(Marshal.PtrToStringUni(new IntPtr(m.ToInt64() + 4)), 0, 0))
+                        { var b = new byte[12]; if (!h.IsInvalid && Native.Ioctl(h, 0x2D1080, b) && BitConverter.ToInt32(b, 0) == 7 && BitConverter.ToInt32(b, 4) == number) return v.Inst; }
+                    }
+                    finally { Marshal.FreeHGlobal(m); }
+                }
+            }
+            finally { Native.SetupDiDestroyDeviceInfoList(set); }
+        }
+
+        public string Eject(UsbDrive d)
+        {
+            Recheck(d);
+            uint node = DeviceNode(d.Number), up; if (node == 0 || Native.CM_Get_Parent(out up, node, 0) != 0) return "Windows couldn't find the drive to eject it.";
+            for (int i = 0; i < 6; i++)
+            {
+                int veto; var name = new StringBuilder(260);
+                if (Native.CM_Request_Device_EjectW(up, out veto, name, 260, 0) == 0 && veto == 0) return null;
+                Thread.Sleep(500);
+            }
+            return "Something is still using it. Close any open files or folders on it and try again.";
+        }
     }
 }

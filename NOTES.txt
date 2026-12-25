@@ -1,1 +1,1 @@
-Adds a setup wizard, with a choice between a normal install and a portable copy.
+Clone to several USBs at once, copy only used space, stretch onto bigger sticks, format and repair, health and speed tests, Windows install USBs, open backups, password-locked backups, automatic backups, dark theme, history and eject.

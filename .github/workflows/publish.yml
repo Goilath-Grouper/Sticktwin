@@ -14,7 +14,7 @@ concurrency: publish
 jobs:
   publish:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
 
@@ -22,11 +22,20 @@ jobs:
         run: ./build.ps1
 
       - name: Test
-        timeout-minutes: 15
+        timeout-minutes: 25
         run: |
-          ./out/Tests.exe "$PWD\out\StickTwin.exe" --disks
+          ./out/Tests.exe "$PWD\out\StickTwin.exe" --disks --shots
           if ($LASTEXITCODE) { throw 'Tests failed.' }
           ./test/installer.ps1
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: StickTwin
+          path: |
+            out/shots
+            out/StickTwin-Setup.exe
+            out/StickTwin-Portable.zip
 
       - name: Publish
         if: github.event_name == 'workflow_dispatch'

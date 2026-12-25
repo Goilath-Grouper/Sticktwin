@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -33,7 +34,7 @@ namespace StickTwin
         bool IsDevice { get; }
         long Capacity { get; }
         int SectorSize { get; }
-        void Write(long offset, byte[] buf, int count);
+        void Write(long offset, byte[] buf, int at, int count);
         /// <summary>Everything is written: push it out of any buffers.</summary>
         void Finish();
         ISource OpenForVerify(long length);
@@ -47,19 +48,35 @@ namespace StickTwin
         public TimeSpan? Left;
     }
 
+    public class DestResult
+    {
+        public string Name = "", Error;
+        public bool Trimmed, Verified, Grown;
+        public string GrowNote;
+    }
+
     public class CloneResult
     {
-        public long Bytes;
-        public long BadSectors;
-        public bool Trimmed;
-        public bool Verified;
+        public long Bytes, BadSectors;
+        public bool InUse;
         public TimeSpan Elapsed;
+        public List<DestResult> Dests = new List<DestResult>();
     }
 
     public class CloneOptions
     {
         public bool Verify = true;
-        public bool SkipEmptyEnd;
+        /// <summary>Leave out free space inside partitions, and everything after the last one.</summary>
+        public bool UsedOnly;
+        /// <summary>Stretch the last partition over a bigger target.</summary>
+        public bool Grow;
+    }
+
+    public class Partition
+    {
+        public int Slot;            // position in the partition table, or -1 when there is no table
+        public long Start, Length;
+        public bool Extended;
     }
 
     /// <summary>What the first few megabytes say about how the disk is laid out.</summary>
@@ -72,6 +89,7 @@ namespace StickTwin
         public int GptSectorSize;
         public bool IsIso;
         public bool HasBootCode;
+        public List<Partition> Parts = new List<Partition>();
 
         public static Layout Parse(byte[] h, int count, int sectorSize, long length)
         {
@@ -97,10 +115,11 @@ namespace StickTwin
             if (fs > 0)
             {
                 l.Kind = "No partitions";
-                if (fs <= length) l.UsedEnd = fs;
+                if (fs <= length) { l.UsedEnd = fs; l.Parts.Add(new Partition { Slot = -1, Start = 0, Length = fs }); }
                 return l;
             }
             long end = 0;
+            var parts = new List<Partition>();
             for (int i = 0; i < 4; i++)
             {
                 int o = 446 + i * 16;
@@ -109,10 +128,12 @@ namespace StickTwin
                 if (h[o + 4] == 0xEE) return l;       // claims GPT but has no readable header
                 long e = ((long)BitConverter.ToUInt32(h, o + 8) + BitConverter.ToUInt32(h, o + 12)) * sectorSize;
                 if (e > length) return l;
+                long st = (long)BitConverter.ToUInt32(h, o + 8) * sectorSize;
+                parts.Add(new Partition { Slot = i, Start = st, Length = e - st, Extended = h[o + 4] == 5 || h[o + 4] == 15 || h[o + 4] == 0x85 });
                 end = Math.Max(end, e);
             }
             if (end == 0) return l;
-            l.Kind = "MBR"; l.UsedEnd = end;
+            l.Kind = "MBR"; l.UsedEnd = end; l.Parts = parts;
             return l;
         }
 
@@ -177,16 +198,21 @@ namespace StickTwin
             int eo = (int)(entLba * ss);
             if (Crc32(h, eo, (int)bytes) != BitConverter.ToUInt32(h, ss + 88)) return;
             long last = BitConverter.ToInt64(h, ss + 40) - 1;     // first usable, minus one
+            var parts = new List<Partition>();
             for (int i = 0; i < num; i++)
             {
                 int o = eo + i * (int)esz;
                 bool empty = true;
                 for (int k = 0; k < 16; k++) if (h[o + k] != 0) { empty = false; break; }
-                if (!empty) last = Math.Max(last, BitConverter.ToInt64(h, o + 40));
+                if (empty) continue;
+                long a = BitConverter.ToInt64(h, o + 32), b = BitConverter.ToInt64(h, o + 40);
+                if (a < 1 || b < a || b > length / ss) return;
+                parts.Add(new Partition { Slot = i, Start = a * ss, Length = (b - a + 1) * ss });
+                last = Math.Max(last, b);
             }
             long end = (last + 1) * ss;
             if (last < 0 || last > long.MaxValue / ss - 1 || end > length) return;
-            l.IsGpt = true; l.Kind = "GPT"; l.UsedEnd = end;
+            l.IsGpt = true; l.Kind = "GPT"; l.UsedEnd = end; l.Parts = parts;
         }
 
         public static int EntrySectors(byte[] first, int ss)
@@ -196,13 +222,19 @@ namespace StickTwin
         }
 
         /// <summary>Re-aims the primary table in <paramref name="first"/> at the new size and returns the spare table for the last sectors.</summary>
-        public static byte[] Resize(byte[] first, int ss, long diskBytes)
+        public static byte[] Resize(byte[] first, int ss, long diskBytes, int growSlot = -1, long newEnd = 0)
         {
             long n = diskBytes / ss;
             int es = EntrySectors(first, ss);
             int size = (int)BitConverter.ToUInt32(first, ss + 12);
             int entOff = (int)(BitConverter.ToInt64(first, ss + 72) * ss);
 
+            if (growSlot >= 0)
+            {
+                int num = (int)BitConverter.ToUInt32(first, ss + 80), esz = (int)BitConverter.ToUInt32(first, ss + 84);
+                Put64(first, entOff + growSlot * esz + 40, newEnd / ss - 1);
+                Put32(first, ss + 88, Crc32(first, entOff, num * esz));
+            }
             Put64(first, ss + 32, n - 1);
             Put64(first, ss + 48, n - 2 - es);
             Put32(first, ss + 16, 0);
@@ -249,28 +281,34 @@ namespace StickTwin
         public void Dispose() { f.Dispose(); }
     }
 
-    public class GzImageSource : ISource
+    /// <summary>An image that has to be unpacked (and maybe unlocked) as it is read.</summary>
+    public class PackedSource : ISource
     {
-        readonly FileStream f; readonly GZipStream z; long pos;
-        public GzImageSource(string path, long length, int sectorSize = 512)
+        readonly Stream z; long pos;
+        public PackedSource(string path, string password, long length, int sectorSize = 512)
         {
-            f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.SequentialScan);
-            z = new GZipStream(f, CompressionMode.Decompress);
-            Length = length; SectorSize = sectorSize;
+            z = ImageFile.OpenUnpacked(path, password); Length = length; SectorSize = sectorSize;
         }
         public long Length { get; private set; }
         public int SectorSize { get; private set; }
         public long BadSectors { get { return 0; } }
         public void Read(long offset, byte[] buf, int count)
         {
-            if (offset != pos) throw new InvalidOperationException("Compressed images can only be read in order.");
-            int got;
-            try { got = Streams.Fill(z, buf, count); }
+            if (offset < pos) throw new InvalidOperationException("Compressed images can only be read in order.");
+            try
+            {
+                while (pos < offset)
+                {
+                    var skip = new byte[(int)Math.Min(1 << 20, offset - pos)];
+                    if (Streams.Fill(z, skip, skip.Length) != skip.Length) break;
+                    pos += skip.Length;
+                }
+                if (Streams.Fill(z, buf, count) != count) throw new CloneException("The image ended too early. It may be incomplete.");
+            }
             catch (InvalidDataException e) { throw new CloneException("The compressed image is damaged.", e); }
-            if (got != count) throw new CloneException("The compressed image ended too early. It may be incomplete.");
             pos += count;
         }
-        public void Dispose() { z.Dispose(); f.Dispose(); }
+        public void Dispose() { z.Dispose(); }
     }
 
     public static class Streams
@@ -281,41 +319,81 @@ namespace StickTwin
             while (n < count) { int r = s.Read(buf, n, count - n); if (r <= 0) break; n += r; }
             return n;
         }
+    }
 
-        public static bool IsGz(string path)
+    public enum ImageKind { Raw, Gz, Locked }
+
+    public static class ImageFile
+    {
+        public static ImageKind KindOf(string path)
         {
-            using (var f = File.OpenRead(path)) return f.ReadByte() == 0x1F && f.ReadByte() == 0x8B;
+            using (var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                var b = new byte[8]; int n = Streams.Fill(f, b, 8);
+                if (n == 8 && Encoding.ASCII.GetString(b) == LockStream.Magic) return ImageKind.Locked;
+                return n >= 2 && b[0] == 0x1F && b[1] == 0x8B ? ImageKind.Gz : ImageKind.Raw;
+            }
         }
 
-        /// <summary>Unpacks a whole compressed image without saving it: finds its real size and proves it is intact.</summary>
-        public static long MeasureGz(string path, IProgress<Progress> progress, CancellationToken cancel)
+        class Owned : GZipStream
         {
+            readonly Stream under;
+            public Owned(Stream s, Stream under) : base(s, CompressionMode.Decompress) { this.under = under; }
+            protected override void Dispose(bool d) { base.Dispose(d); if (d) under.Dispose(); }
+        }
+
+        public static Stream OpenUnpacked(string path, string password)
+        {
+            var kind = KindOf(path);
+            var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.SequentialScan);
+            try { return kind == ImageKind.Raw ? (Stream)f : new Owned(kind == ImageKind.Locked ? (Stream)new UnlockStream(f, password) : f, f); }
+            catch { f.Dispose(); throw; }
+        }
+
+        public static ISource Open(string path, string password, long length, int sectorSize)
+        {
+            return KindOf(path) == ImageKind.Raw ? (ISource)new RawImageSource(path, sectorSize) : new PackedSource(path, password, length, sectorSize);
+        }
+
+        /// <summary>Finds the real size of an image. Packed ones are read right through, which also proves they are intact.
+        /// With <paramref name="saveTo"/> the unpacked image is kept there.</summary>
+        public static long Measure(string path, string password, IProgress<Progress> progress, CancellationToken cancel, string saveTo = null)
+        {
+            var kind = KindOf(path);
+            if (kind == ImageKind.Raw) return new FileInfo(path).Length;
             var buf = new byte[1 << 20];
-            long total = 0; uint isize;
+            long total = 0; uint isize = 0;
             var meter = new Meter("Checking the image file", progress);
             using (var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16))
+            using (var o = saveTo == null ? null : File.Create(saveTo))
             {
                 if (f.Length < 18) throw new CloneException("The compressed image is empty or damaged.");
-                f.Position = f.Length - 4;
-                var t = new byte[4]; Fill(f, t, 4); isize = BitConverter.ToUInt32(t, 0);
-                f.Position = 0;
+                if (kind == ImageKind.Gz)
+                {
+                    f.Position = f.Length - 4;
+                    var t = new byte[4]; Streams.Fill(f, t, 4); isize = BitConverter.ToUInt32(t, 0);
+                    f.Position = 0;
+                }
                 try
                 {
-                    using (var z = new GZipStream(f, CompressionMode.Decompress, true))
+                    var from = kind == ImageKind.Locked ? (Stream)new UnlockStream(f, password) : f;
+                    using (var z = new GZipStream(from, CompressionMode.Decompress, true))
                     {
-                        int r;
-                        while ((r = z.Read(buf, 0, buf.Length)) > 0)
+                        int n;
+                        while ((n = z.Read(buf, 0, buf.Length)) > 0)
                         {
                             cancel.ThrowIfCancellationRequested();
-                            total += r; meter.Report(f.Position, f.Length);
+                            if (o != null) o.Write(buf, 0, n);
+                            total += n; meter.Report(f.Position, f.Length);
                         }
-                        // Anything left over means a second packed piece that would have been silently dropped.
-                        if (f.Length - f.Position > 8) isize = ~(uint)total;
                     }
+                    if (kind == ImageKind.Locked) while (from.Read(buf, 0, buf.Length) > 0) { }   // reach the end mark
+                    // Anything left over means a second packed piece that would have been silently dropped.
+                    else if (f.Length - f.Position > 8) isize = ~(uint)total;
                 }
                 catch (InvalidDataException e) { throw new CloneException("The compressed image is damaged.", e); }
             }
-            if ((uint)total != isize)
+            if (kind == ImageKind.Gz && (uint)total != isize)
                 throw new CloneException("The compressed image is incomplete, or was packed in several pieces. Unpack it to an .img file first and use that.");
             return total;
         }
@@ -324,26 +402,28 @@ namespace StickTwin
     /// <summary>Saves to an image file. It is built under a temporary name, so a cancelled copy never looks finished.</summary>
     public class ImageTarget : ITarget
     {
-        readonly string path, temp; readonly bool gz;
-        FileStream f; Stream w; bool kept;
-        public ImageTarget(string path, bool gz)
+        readonly string path, temp, password; readonly bool gz;
+        FileStream f; Stream w, lockw; bool kept;
+        public ImageTarget(string path, bool gz, string password = null)
         {
-            this.path = path; this.gz = gz; temp = path + ".partial";
+            this.path = path; this.password = password; this.gz = gz || password != null; temp = path + ".partial";
             f = new FileStream(temp, FileMode.Create, FileAccess.ReadWrite, FileShare.None, 1 << 16);
-            w = gz ? (Stream)new GZipStream(f, CompressionLevel.Fastest, true) : f;
+            if (password != null) lockw = new LockStream(f, password);
+            w = this.gz ? (Stream)new GZipStream(lockw ?? f, CompressionLevel.Fastest, true) : f;
         }
         public bool IsDevice { get { return false; } }
         public long Capacity { get { return long.MaxValue; } }
         public int SectorSize { get { return 512; } }
-        public void Write(long offset, byte[] buf, int count) { w.Write(buf, 0, count); }
+        public void Write(long offset, byte[] buf, int at, int count) { w.Write(buf, at, count); }
         public void Finish()
         {
             if (gz) w.Dispose();
-            f.Flush(true); f.Dispose(); f = null; w = null;
+            if (lockw != null) lockw.Dispose();
+            f.Flush(true); f.Dispose(); f = null; w = null; lockw = null;
         }
         public ISource OpenForVerify(long length)
         {
-            return gz ? (ISource)new GzImageSource(temp, length) : new RawImageSource(temp, 512, length);
+            return gz ? (ISource)new PackedSource(temp, password, length) : new RawImageSource(temp, 512, length);
         }
         /// <summary>The copy is good: give it its real name.</summary>
         public void Keep()
@@ -384,79 +464,116 @@ namespace StickTwin
         }
     }
 
+    /// <summary>What is known about the source before anything is written.</summary>
+    public class SourceInfo
+    {
+        public byte[] Head;
+        public Layout Layout;
+        public UsedMap Map;          // null: copy everything
+        public DiskReader Reader;    // only reaches the first few megabytes when the source can't jump around
+
+        public static SourceInfo Look(ISource src, bool canSeek, bool usedOnly)
+        {
+            var i = new SourceInfo { Head = Cloner.ReadHead(src) };
+            i.Layout = Layout.Parse(i.Head, i.Head.Length, src.SectorSize, src.Length);
+            i.Reader = new DiskReader(canSeek ? src : new HeadSource(i.Head, src.Length, src.SectorSize));
+            if (usedOnly && canSeek) i.Map = UsedMap.Build(i.Reader, i.Layout, src.Length);
+            return i;
+        }
+    }
+
+    public class Dest
+    {
+        public ITarget Target; public DestResult Result = new DestResult();
+        internal Cloner.Plan Plan; internal byte[][] Hashes; internal byte[] First, GptTail; internal int FirstCount;
+        internal SHA256CryptoServiceProvider Sha; internal long Checked;
+    }
+
     public static class Cloner
     {
         public const int Chunk = 4 << 20;
 
-        class Block { public long Offset; public byte[] Data; public int Count; }
+        class Block { public long Offset; public byte[] Data; public int Count; public byte[] Hash; }
 
         static long RoundUp(long v, long to) { return (v + to - 1) / to * to; }
 
         public static byte[] ReadHead(ISource src)
         {
-            var b = new byte[(int)Math.Min(1 << 20, src.Length)];
+            var b = new byte[(int)Math.Min(Chunk, src.Length)];
             src.Read(0, b, b.Length);
             return b;
         }
 
-        public class Plan { public long CopyLength; public bool FixGpt, Trimmed; }
+        public class Plan { public long CopyLength; public bool FixGpt, Trimmed; public GrowPlan Grow; }
 
         /// <summary>Decides how much to copy, or explains why it can't work. Runs before anything is erased.</summary>
-        public static Plan MakePlan(byte[] head, long srcLength, int srcSector, ITarget dst, bool skipEmptyEnd)
+        public static Plan MakePlan(SourceInfo info, long srcLength, int srcSector, ITarget dst, CloneOptions opt, DestResult note)
         {
             if (srcLength <= 0) throw new CloneException("There is nothing to copy: the source is empty.");
-            var lay = Layout.Parse(head, head.Length, srcSector, srcLength);
+            var lay = info.Layout;
             var plan = new Plan { CopyLength = srcLength };
             if (!dst.IsDevice)
             {
-                if (skipEmptyEnd && lay.UsedEnd > 0 && lay.UsedEnd < srcLength) { plan.CopyLength = lay.UsedEnd; plan.Trimmed = true; }
+                if (opt.UsedOnly && lay.UsedEnd > 0 && lay.UsedEnd < srcLength) { plan.CopyLength = lay.UsedEnd; plan.Trimmed = true; }
                 return plan;
             }
             if (lay.GptSectorSize != 0 && lay.GptSectorSize != dst.SectorSize && !lay.IsIso)
                 throw new CloneException("These two drives use different sector sizes, so the copy wouldn't work on this drive. Use a different target.");
 
             long cap = dst.Capacity;
-            if (lay.IsGpt && srcLength != cap)
+            if (lay.IsGpt && (srcLength != cap || opt.UsedOnly))
             {
                 // The spare table goes in the last sectors, so stop at the last partition and rebuild it there.
-                long tail = (Gpt.EntrySectors(head, srcSector) + 1L) * srcSector;
+                long tail = (Gpt.EntrySectors(info.Head, srcSector) + 1L) * srcSector;
                 if (lay.UsedEnd + tail > cap) throw TooSmall(lay.UsedEnd + tail, cap);
-                plan.CopyLength = lay.UsedEnd; plan.FixGpt = true; plan.Trimmed = cap < srcLength || skipEmptyEnd;
-                return plan;
+                plan.CopyLength = lay.UsedEnd; plan.FixGpt = true; plan.Trimmed = true;
             }
-            bool trim = lay.UsedEnd > 0 && lay.UsedEnd < srcLength && !lay.IsGpt;
-            if (trim && (skipEmptyEnd || srcLength > cap)) { plan.CopyLength = lay.UsedEnd; plan.Trimmed = true; }
-            if (RoundUp(plan.CopyLength, dst.SectorSize) > cap) throw TooSmall(plan.CopyLength, cap);
+            else
+            {
+                bool trim = lay.UsedEnd > 0 && lay.UsedEnd < srcLength && !lay.IsGpt;
+                if (trim && (opt.UsedOnly || srcLength > cap || opt.Grow)) { plan.CopyLength = lay.UsedEnd; plan.Trimmed = true; }
+                if (RoundUp(plan.CopyLength, dst.SectorSize) > cap) throw TooSmall(plan.CopyLength, cap);
+            }
+            if (opt.Grow) plan.Grow = GrowPlan.Make(info, srcSector, dst, out note.GrowNote);
             return plan;
         }
 
         static CloneException TooSmall(long need, long have)
         {
-            return new CloneException("The target USB is too small. It needs " + Text.Size(need) + " but has " + Text.Size(have) + ". Nothing was erased.");
+            return new CloneException("The target USB is too small. It needs " + Text.Size(need) + " but has " + Text.Size(have) + ". Nothing was erased on it.");
         }
 
-        public static CloneResult Run(ISource src, byte[] head, ITarget dst, CloneOptions opt, IProgress<Progress> progress, CancellationToken cancel)
+        /// <summary>Copies one source to one or more targets at the same time. A target that fails is dropped and the rest carry on.</summary>
+        public static CloneResult Run(ISource src, SourceInfo info, List<Dest> dests, CloneOptions opt, IProgress<Progress> progress, CancellationToken cancel)
         {
             var clock = Stopwatch.StartNew();
-            var plan = MakePlan(head, src.Length, src.SectorSize, dst, opt.SkipEmptyEnd);
-            long len = plan.CopyLength;
-            int chunks = (int)((len + Chunk - 1) / Chunk);
-            var hashes = new byte[chunks][];
-            byte[] first = null, gptTail = null;
+            foreach (var d in dests.Where(x => x.Result.Error == null))
+                try { d.Plan = MakePlan(info, src.Length, src.SectorSize, d.Target, opt, d.Result); d.Sha = new SHA256CryptoServiceProvider(); }
+                catch (CloneException e) { d.Result.Error = e.Message; }
+            Func<List<Dest>> live = () => dests.Where(x => x.Result.Error == null).ToList();
+            StopIfNoneLeft(dests);
 
-            if (dst.IsDevice)
+            long len = live().Max(d => d.Plan.CopyLength);
+            int chunks = (int)((len + Chunk - 1) / Chunk);
+            foreach (var d in live()) d.Hashes = new byte[(int)((d.Plan.CopyLength + Chunk - 1) / Chunk)][];
+            var map = info.Map ?? UsedMap.Everything(src.Length);
+            long work = map.Bytes(0, len);
+
+            cancel.ThrowIfCancellationRequested();
+            Each(live(), d =>
             {
+                if (!d.Target.IsDevice) return;
                 // Blank the old table first and write the new one last. Until the copy is complete
                 // the stick looks empty instead of looking like a working copy.
-                cancel.ThrowIfCancellationRequested();
-                var zero = new byte[1 << 20];
-                dst.Write(0, zero, (int)Math.Min(zero.Length, dst.Capacity));
-                long tailAt = Math.Max(RoundUp(len, dst.SectorSize), dst.Capacity - zero.Length);
-                if (tailAt < dst.Capacity) dst.Write(tailAt, zero, (int)(dst.Capacity - tailAt));
-            }
+                var zero = new byte[1 << 20]; var t = d.Target;
+                t.Write(0, zero, 0, (int)Math.Min(zero.Length, t.Capacity));
+                long tailAt = Math.Max(RoundUp(d.Plan.CopyLength, t.SectorSize), t.Capacity - zero.Length);
+                if (tailAt < t.Capacity) t.Write(tailAt, zero, 0, (int)(t.Capacity - tailAt));
+            });
+            StopIfNoneLeft(dests);
 
             var meter = new Meter("Copying", progress);
-            meter.Report(0, len, true);
+            meter.Report(0, work, true);
             using (var linked = CancellationTokenSource.CreateLinkedTokenSource(cancel))
             using (var full = new BlockingCollection<Block>(3))
             using (var free = new BlockingCollection<byte[]>())
@@ -466,34 +583,37 @@ namespace StickTwin
                 {
                     try
                     {
+                        var part = new byte[Chunk];
                         using (var sha = new SHA256CryptoServiceProvider())
                             for (int i = 0; i < chunks; i++)
                             {
                                 var data = free.Take(linked.Token);
                                 long off = (long)i * Chunk;
                                 int n = (int)Math.Min(Chunk, len - off);
-                                src.Read(off, data, n);
-                                int padded = dst.IsDevice ? (int)RoundUp(n, dst.SectorSize) : n;
-                                Array.Clear(data, n, padded - n);
-                                if (i == 0 && plan.FixGpt) gptTail = Gpt.Resize(data, src.SectorSize, dst.Capacity);
-                                hashes[i] = sha.ComputeHash(data, 0, padded);
-                                full.Add(new Block { Offset = off, Data = data, Count = padded }, linked.Token);
+                                Array.Clear(data, 0, data.Length);
+                                foreach (var r in map.Within(off, off + n))
+                                {
+                                    int c = (int)(r.End - r.Start), at = (int)(r.Start - off);
+                                    if (at == 0) { src.Read(off, data, c); if (c < Chunk) Array.Clear(data, c, Chunk - c); }
+                                    else { src.Read(r.Start, part, c); Array.Copy(part, 0, data, at, c); }
+                                }
+                                full.Add(new Block { Offset = off, Data = data, Count = n, Hash = sha.ComputeHash(data, 0, n) }, linked.Token);
                             }
                     }
                     finally { full.CompleteAdding(); }
                 }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
-                int firstCount = 0;
                 try
                 {
                     long done = 0;
                     foreach (var b in full.GetConsumingEnumerable(linked.Token))
                     {
                         cancel.ThrowIfCancellationRequested();
-                        if (dst.IsDevice && b.Offset == 0) { first = b.Data; firstCount = b.Count; }
-                        else { dst.Write(b.Offset, b.Data, b.Count); free.Add(b.Data); }
-                        done += b.Count;
-                        meter.Report(Math.Min(done, len), len);
+                        Each(live(), d => WriteBlock(d, b, map, src.SectorSize));
+                        StopIfNoneLeft(dests);
+                        free.Add(b.Data);
+                        done += map.Bytes(b.Offset, b.Offset + b.Count);
+                        meter.Report(done, work);
                     }
                 }
                 catch
@@ -505,37 +625,122 @@ namespace StickTwin
                 try { reader.Wait(); }
                 catch (AggregateException e) { throw Unwrap(e); }
                 cancel.ThrowIfCancellationRequested();
-
-                if (gptTail != null) dst.Write(dst.Capacity - gptTail.Length, gptTail, gptTail.Length);
-                if (first != null) dst.Write(0, first, firstCount);
             }
-            dst.Finish();
+            Each(live(), d =>
+            {
+                if (d.GptTail != null) d.Target.Write(d.Target.Capacity - d.GptTail.Length, d.GptTail, 0, d.GptTail.Length);
+                if (d.First != null) d.Target.Write(0, d.First, 0, d.FirstCount);
+                d.Target.Finish();
+            });
+            StopIfNoneLeft(dests);
 
             if (opt.Verify)
             {
                 var vm = new Meter("Checking the copy", progress);
-                long vlen = dst.IsDevice ? RoundUp(len, dst.SectorSize) : len;
-                using (var back = dst.OpenForVerify(vlen))
-                using (var sha = new SHA256CryptoServiceProvider())
+                var all = live(); var gate = new object();
+                Each(all, d =>
                 {
-                    var buf = new byte[Chunk];
-                    for (int i = 0; i < chunks; i++)
-                    {
-                        cancel.ThrowIfCancellationRequested();
-                        long off = (long)i * Chunk;
-                        int n = (int)Math.Min(Chunk, vlen - off);
-                        back.Read(off, buf, n);
-                        if (back.BadSectors > 0 || !Same(sha.ComputeHash(buf, 0, n), hashes[i])) throw Mismatch(dst, off);
-                        vm.Report(off + n, vlen);
-                    }
-                    if (gptTail != null)
-                    {
-                        back.Read(dst.Capacity - gptTail.Length, buf, gptTail.Length);
-                        for (int i = 0; i < gptTail.Length; i++) if (buf[i] != gptTail[i]) throw Mismatch(dst, dst.Capacity);
-                    }
+                    Check(d, map, cancel, n => { lock (gate) { d.Checked += n; long m = all.Where(x => x.Result.Error == null).Select(x => x.Checked).DefaultIfEmpty(0).Min(); vm.Report(Math.Min(m, work), work); } });
+                    d.Result.Verified = true;
+                });
+                cancel.ThrowIfCancellationRequested();
+                StopIfNoneLeft(dests);
+            }
+            Each(live(), d => { if (d.Plan.Grow != null) { d.Plan.Grow.Finish(d.Target); d.Result.Grown = true; } });
+            StopIfNoneLeft(dests);
+            foreach (var d in live()) d.Result.Trimmed = d.Plan.Trimmed;
+            return new CloneResult { Bytes = work, BadSectors = src.BadSectors, Elapsed = clock.Elapsed, Dests = dests.Select(d => d.Result).ToList() };
+        }
+
+        /// <summary>One target is the simple case: same steps, and problems are thrown.</summary>
+        public static CloneResult Run(ISource src, SourceInfo info, ITarget dst, CloneOptions opt, IProgress<Progress> progress, CancellationToken cancel)
+        {
+            return Run(src, info, new List<Dest> { new Dest { Target = dst } }, opt, progress, cancel);
+        }
+
+        static void WriteBlock(Dest d, Block b, UsedMap map, int srcSector)
+        {
+            long left = d.Plan.CopyLength - b.Offset;
+            if (left <= 0) return;
+            int i = (int)(b.Offset / Chunk), n = (int)Math.Min(b.Count, left);
+            var t = d.Target;
+            if (!t.IsDevice) { d.Hashes[i] = b.Hash; t.Write(b.Offset, b.Data, 0, n); if (n != b.Count) d.Hashes[i] = d.Sha.ComputeHash(b.Data, 0, n); return; }
+            var data = b.Data;
+            if (i == 0)
+            {
+                d.First = data = (byte[])b.Data.Clone(); d.FirstCount = (int)RoundUp(n, t.SectorSize);
+                var g = d.Plan.Grow;
+                if (d.Plan.FixGpt) d.GptTail = Gpt.Resize(data, srcSector, t.Capacity, g == null ? -1 : g.Slot, g == null ? 0 : g.NewEnd);
+                else if (g != null) g.PatchMbr(data, srcSector);
+                // Anything in this first block that moves goes to its new place now; the rest is written at the very end.
+                if (g != null && g.ShiftBy > 0 && g.ShiftFrom < n)
+                {
+                    int at = (int)g.ShiftFrom;
+                    t.Write(g.ShiftFrom + g.ShiftBy, data, at, (int)RoundUp(n - at, t.SectorSize)); d.FirstCount = at;
                 }
             }
-            return new CloneResult { Bytes = len, BadSectors = src.BadSectors, Trimmed = plan.Trimmed, Verified = opt.Verify, Elapsed = clock.Elapsed };
+            d.Hashes[i] = i == 0 || n != b.Count ? d.Sha.ComputeHash(data, 0, n) : b.Hash;
+            if (i == 0) return;
+            foreach (var r in Moves(d, map, b.Offset, n)) t.Write(r.To, data, (int)(r.From - b.Offset), (int)RoundUp(r.Count, t.SectorSize));
+        }
+
+        struct Move { public long From, To; public int Count; }
+
+        /// <summary>The used pieces of a block and where each belongs on the target.</summary>
+        static IEnumerable<Move> Moves(Dest d, UsedMap map, long off, int n)
+        {
+            var g = d.Plan.Grow; long cut = g != null && g.ShiftBy > 0 ? g.ShiftFrom : long.MaxValue;
+            foreach (var r in off == 0 ? new[] { new Range(0, n) } : map.Within(off, off + n))
+            {
+                if (r.Start < cut) yield return new Move { From = r.Start, To = r.Start, Count = (int)(Math.Min(r.End, cut) - r.Start) };
+                if (r.End > cut) { long a = Math.Max(r.Start, cut); yield return new Move { From = a, To = a + g.ShiftBy, Count = (int)(r.End - a) }; }
+            }
+        }
+
+        static void Check(Dest d, UsedMap map, CancellationToken cancel, Action<long> step)
+        {
+            var t = d.Target; long len = d.Plan.CopyLength;
+            using (var back = t.OpenForVerify(t.IsDevice ? t.Capacity : len))
+            {
+                var buf = new byte[Chunk]; var part = new byte[Chunk];
+                for (int i = 0; i < d.Hashes.Length; i++)
+                {
+                    cancel.ThrowIfCancellationRequested();
+                    long off = (long)i * Chunk;
+                    int n = (int)Math.Min(Chunk, len - off);
+                    if (!t.IsDevice) back.Read(off, buf, n);
+                    else
+                    {
+                        Array.Clear(buf, 0, Chunk);
+                        foreach (var m in Moves(d, map, off, n)) { back.Read(m.To, part, (int)RoundUp(m.Count, t.SectorSize)); Array.Copy(part, 0, buf, (int)(m.From - off), m.Count); }
+                    }
+                    if (back.BadSectors > 0 || !Same(d.Sha.ComputeHash(buf, 0, n), d.Hashes[i])) throw Mismatch(t, off);
+                    step(map.Bytes(off, off + n));
+                }
+                if (d.GptTail != null)
+                {
+                    back.Read(t.Capacity - d.GptTail.Length, buf, d.GptTail.Length);
+                    for (int i = 0; i < d.GptTail.Length; i++) if (buf[i] != d.GptTail[i]) throw Mismatch(t, t.Capacity);
+                }
+            }
+        }
+
+        static void Each(List<Dest> list, Action<Dest> work)
+        {
+            Action<Dest> safe = d =>
+            {
+                try { work(d); }
+                catch (OperationCanceledException) { }        // the caller checks the token
+                catch (Exception e) { d.Result.Error = e.Message; }
+            };
+            if (list.Count == 1) safe(list[0]);
+            else Task.WaitAll(list.Select(d => Task.Factory.StartNew(() => safe(d), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray());
+        }
+
+        static void StopIfNoneLeft(List<Dest> dests)
+        {
+            if (dests.Any(d => d.Result.Error == null)) return;
+            throw new CloneException(dests.Count == 1 ? dests[0].Result.Error : string.Join("\n", dests.Select(d => d.Result.Name + ": " + d.Result.Error).ToArray()));
         }
 
         static Exception Unwrap(AggregateException e)

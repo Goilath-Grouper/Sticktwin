@@ -8,12 +8,14 @@ static class Tests
     static void Ok(bool b, string n) { Console.WriteLine((b ? "PASS " : "FAIL ") + n); if (!b) fails++; }
     static string Err(Action a) { try { a(); return null; } catch (Exception e) { return e.Message; } }
 
+    [STAThread]
     static int Main(string[] a)
     {
         string dir = Path.Combine(Path.GetTempPath(), "sticktwin-test"); Directory.CreateDirectory(dir);
         try
         {
-            Updates(dir);
+            Updates(dir); Basics(dir);
+            if (a.Contains("--shots")) Shots(Path.GetFullPath("out/shots"));
             if (a.Contains("--disks")) { Launch(dir, a[0]); Disks(dir); }
         }
         catch (Exception e) { Ok(false, "unexpected: " + e); }
@@ -92,53 +94,149 @@ static class Tests
     static void Attach(string v) { DiskPart("select vdisk file=\"" + v + "\"", "attach vdisk"); Thread.Sleep(2500); }
     static void Detach(string v) { DiskPart("select vdisk file=\"" + v + "\"", "detach vdisk"); Thread.Sleep(1500); }
     static UsbDrive At(IDriveProvider p, string letter) { return p.List().Single(d => d.Letters.Contains(letter + ":")); }
-    static CloneResult Go(IDriveProvider p, Mode m, UsbDrive from, UsbDrive to, string file, bool gz, bool skip)
+    static CloneResult Go(IDriveProvider p, JobSpec j) { return Job.Run(p, j, null, CancellationToken.None); }
+    static CloneOptions Opt(bool used, bool grow) { return new CloneOptions { UsedOnly = used, Grow = grow }; }
+    static void Make(string v, int mb, string kind, string fs, string label, string letter, int part = 0)
     {
-        bool busy; return Job.Run(p, m, from, to, file, gz, new CloneOptions { SkipEmptyEnd = skip }, null, CancellationToken.None, out busy);
+        if (File.Exists(v)) File.Delete(v);
+        DiskPart("create vdisk file=\"" + v + "\" maximum=" + mb + " type=fixed", "attach vdisk", "convert " + kind, "create partition primary" + (part > 0 ? " size=" + part : ""), "format fs=" + fs + " quick label=" + label, "assign letter=" + letter); Thread.Sleep(2500);
     }
+    static bool ChkDsk(string root) { var p = Process.Start(new ProcessStartInfo("chkdsk.exe", root.Substring(0, 2)) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardInput = true }); string o = p.StandardOutput.ReadToEnd(); p.WaitForExit(); if (p.ExitCode != 0) Console.WriteLine(o); return p.ExitCode == 0; }
 
+    static byte[] data;
     static void Disks(string dir)
     {
-        var normal = new WindowsDrives().List();
-        Ok(true, "normal list works (" + normal.Count + " USB drives here)");
-        var p = new WindowsDrives(15);
-        foreach (var kind in new[] { "mbr", "gpt" })
+        var normal = new WindowsDrives().List(); Ok(true, "normal list works (" + normal.Count + " USB drives here)");
+        var p = new WindowsDrives(15); data = new byte[20000000]; new Random(7).NextBytes(data);
+        string a = Vhd(dir, "a"), b = Vhd(dir, "b"), c = Vhd(dir, "c");
+        foreach (var k in new[] { "mbr ntfs", "gpt ntfs", "mbr fat32", "gpt exfat", "mbr exfat" })
         {
-            string a = Vhd(dir, kind + "a"), b = Vhd(dir, kind + "b"), c = Vhd(dir, kind + "c"), img = Path.Combine(dir, kind + ".img");
-            foreach (var v in new[] { a, b, c }) if (File.Exists(v)) File.Delete(v);
-            DiskPart("create vdisk file=\"" + a + "\" maximum=100 type=fixed", "attach vdisk", "convert " + kind, "create partition primary size=60", "format fs=ntfs quick label=SOURCE", "assign letter=S");
-            DiskPart("create vdisk file=\"" + b + "\" maximum=90 type=fixed", "attach vdisk", "convert mbr", "create partition primary", "format fs=ntfs quick label=TARGET", "assign letter=T");
-            Thread.Sleep(3000);
-            var data = new byte[20000000]; new Random(7).NextBytes(data); File.WriteAllBytes(@"S:\big.bin", data); File.WriteAllText(@"S:\hello.txt", "hello"); File.WriteAllText(@"T:\precious.txt", "keep");
+            string kind = k.Split(' ')[0], fs = k.Split(' ')[1], img = Path.Combine(dir, "x.img"); foreach (var f in new[] { img, img + ".gz", img + ".stwin" }) File.Delete(f);
+            Make(a, 160, kind, fs, "SOURCE", "S", 120); Make(b, 150, "mbr", "ntfs", "TARGET", "T"); Make(c, 400, "gpt", "ntfs", "OTHER", "U");
+            File.WriteAllBytes(@"S:\big.bin", data); File.WriteAllText(@"S:\hello.txt", "hello"); Directory.CreateDirectory(@"S:\folder\inner"); for (int i = 0; i < 300; i++) File.WriteAllText(@"S:\folder\inner\file number " + i + ".txt", i.ToString());
+            File.WriteAllBytes(@"S:\gone.bin", data); File.Delete(@"S:\gone.bin"); File.WriteAllText(@"T:\precious.txt", "keep");
+            var from = At(p, "S"); var t1 = At(p, "T"); var t2 = At(p, "U");
+            Ok(new WindowsDrives().List().Count == normal.Count, k + ": other kinds of disk are not listed"); Ok(p.DisksOf(@"S:\hello.txt").Contains(from.Number), k + ": finds the disk a file is on");
+            Ok(WindowsDrives.DeviceNode(from.Number) != 0, k + ": finds the device to eject");
 
-            var from = At(p, "S"); var to = At(p, "T");
-            Console.WriteLine("  " + from + "   ->   " + to);
-            Ok(new WindowsDrives().List().Count == normal.Count, kind + ": other kinds of disk are not listed");
-            Ok(p.DisksOf(@"S:\hello.txt").Contains(from.Number), kind + ": finds the disk a file is on");
+            var r = Go(p, new JobSpec { Mode = Mode.Save, From = from, File = img, Options = Opt(false, false) }); Ok(r.Dests[0].Verified && new FileInfo(img).Length == from.Size, k + ": full backup");
+            r = Go(p, new JobSpec { Mode = Mode.Save, From = from, File = img + ".gz", Compress = true, Options = Opt(true, false) }); Ok(r.Dests[0].Verified && r.Bytes < 60000000, k + ": used space only (" + Text.Size(r.Bytes) + " of " + Text.Size(from.Size) + ")");
+            r = Go(p, new JobSpec { Mode = Mode.Save, From = from, File = img + ".stwin", Password = "pässword 1", Options = Opt(true, false) }); Ok(r.Dests[0].Verified, k + ": locked backup");
+            Ok((Err(() => ImageFile.Measure(img + ".stwin", "wrong", null, CancellationToken.None)) ?? "").Contains("password"), k + ": wrong password refused");
+            Browse(img, dir, k);
 
             using (File.Open(@"T:\precious.txt", FileMode.Open, FileAccess.Read, FileShare.None))
             {
-                string e = Err(() => Go(p, Mode.Clone, from, to, null, false, false));
-                Ok(e != null && e.Contains("Nothing was erased"), kind + ": busy target refused");
+                Ok((Err(() => Go(p, new JobSpec { Mode = Mode.Clone, From = from, To = { t1 }, Options = Opt(true, true) })) ?? "").Contains("Nothing was erased"), k + ": busy target refused");
+                r = Go(p, new JobSpec { Mode = Mode.Clone, From = from, To = { t1, t2 }, Options = Opt(true, false) });
+                Ok(r.Dests[0].Error != null && r.Dests[1].Error == null && r.Dests[1].Verified, k + ": one busy target doesn't stop the other");
             }
-            Ok(File.ReadAllText(@"T:\precious.txt") == "keep", kind + ": refused target is untouched");
+            Ok(File.ReadAllText(@"T:\precious.txt") == "keep", k + ": refused target is untouched");
+            r = Go(p, new JobSpec { Mode = Mode.Clone, From = from, To = { t1, t2 }, Options = Opt(true, false) }); Ok(r.Dests.All(d => d.Error == null && d.Verified), k + ": cloned to a smaller and a bigger disk at once");
+            Detach(a); Detach(b); Detach(c); Attach(b); Check(b, k + ": smaller clone", 0); Detach(b); Attach(c); Check(c, k + ": bigger clone", 0);
 
-            var r = Go(p, Mode.Save, from, null, img + ".gz", true, true); Ok(r.Verified && File.Exists(img + ".gz"), kind + ": saved to a compressed file");
-            r = Go(p, Mode.Save, from, null, img, false, false); Ok(r.Verified && new FileInfo(img).Length == from.Size, kind + ": saved to a full file");
-            r = Go(p, Mode.Clone, from, to, null, false, false); Ok(r.Verified && r.Trimmed, kind + ": cloned to a smaller disk");
-            Detach(a); Detach(b); Attach(b); Check(b, data, kind + ": clone");
+            var again = p.List().Single(); r = Go(p, new JobSpec { Mode = Mode.Write, File = img, To = { again }, Options = Opt(true, true) });
+            Ok(r.Dests[0].Error == null && r.Dests[0].Grown, k + ": restored and stretched " + r.Dests[0].GrowNote); Check(c, k + ": stretched", 380); Detach(c); Attach(c); Check(c, k + ": stretched, plugged in again", 380);
+            again = p.List().Single(); r = Go(p, new JobSpec { Mode = Mode.Write, File = img + ".stwin", Password = "pässword 1", To = { again }, Options = Opt(true, true) });
+            Ok(r.Dests[0].Error == null && r.Dests[0].Grown, k + ": locked backup restored and stretched " + r.Dests[0].GrowNote); Check(c, k + ": from a locked backup", 380); Detach(c);
+        }
+        Tools(p, dir, b);
+    }
 
-            DiskPart("create vdisk file=\"" + c + "\" maximum=130 type=fixed", "attach vdisk", "convert gpt", "create partition primary", "format fs=ntfs quick label=OTHER", "assign letter=T"); Thread.Sleep(3000);
-            r = Go(p, Mode.Write, null, At(p, "T"), img + ".gz", false, false); Ok(r.Verified, kind + ": wrote the file to a larger disk");
-            Detach(b); Detach(c); Attach(c); Check(c, data, kind + ": restored"); Detach(c);
+    static void Browse(string img, string dir, string k)
+    {
+        string to = Path.Combine(dir, "out"); if (Directory.Exists(to)) Directory.Delete(to, true); Directory.CreateDirectory(to);
+        using (var s = new RawImageSource(img))
+        {
+            var h = Cloner.ReadHead(s); var l = Layout.Parse(h, h.Length, 512, s.Length); var bad = new List<string>(); int n = 0;
+            foreach (var x in l.Parts) { Volume v = null; try { v = Volume.Open(new DiskReader(s), x.Start, x.Length); } catch (VolumeException) { } if (v != null) n += Extractor.Save(v, v.List(v.Root).Where(e => !e.Name.StartsWith("System") && !e.Name.StartsWith("$")).ToList(), to, bad, null, CancellationToken.None); }
+            foreach (var x in bad) Console.WriteLine("  " + x);
+            Ok(n == 302 && bad.Count == 0 && File.ReadAllBytes(Path.Combine(to, "big.bin")).SequenceEqual(data) && File.ReadAllText(Path.Combine(to, @"folder\inner\file number 250.txt")) == "250", k + ": files opened from the backup (" + n + ")");
         }
     }
-    static void Check(string vhd, byte[] data, string what)
+
+    static string Root(string vhd, string label)
     {
-        DiskPart("select vdisk file=\"" + vhd + "\"", "select partition 1");
         string root = null;
-        for (int i = 0; i < 20 && root == null; i++) { root = DriveInfo.GetDrives().Where(d => d.IsReady && d.VolumeLabel == "SOURCE").Select(d => d.Name).FirstOrDefault(); if (root == null) Thread.Sleep(500); }
-        if (root == null) { DiskPart("select vdisk file=\"" + vhd + "\"", "select partition 1", "assign letter=V"); Thread.Sleep(1500); root = @"V:\"; }
-        Ok(File.ReadAllText(root + "hello.txt") == "hello" && File.ReadAllBytes(root + "big.bin").SequenceEqual(data), what + " opens in Windows with every file intact");
+        for (int i = 0; i < 20 && root == null; i++) { root = DriveInfo.GetDrives().Where(d => d.IsReady && d.VolumeLabel == label).Select(d => d.Name).FirstOrDefault(); if (root == null) Thread.Sleep(500); }
+        return root ?? new WindowsDrives(15).Folder(new WindowsDrives(15).List().Single());
+    }
+    static void Check(string vhd, string what, int mb)
+    {
+        string root = Root(vhd, "SOURCE"); if (root == null) { Ok(false, what + " didn't open"); return; }
+        Ok(File.ReadAllText(root + "hello.txt") == "hello" && File.ReadAllBytes(root + "big.bin").SequenceEqual(data) && Enumerable.Range(0, 300).All(i => File.ReadAllText(root + @"folder\inner\file number " + i + ".txt") == i.ToString()), what + " opens in Windows with every file intact");
+        File.WriteAllText(root + "new.txt", "new"); Ok(ChkDsk(root), what + " passes Windows' disk check"); File.Delete(root + "new.txt");
+        if (mb > 0) { long size = new DriveInfo(root).TotalSize; Ok(size > mb * 1000000L, what + " has the extra space (" + Text.Size(size) + ")"); }
+    }
+
+    static void Tools(WindowsDrives p, string dir, string v)
+    {
+        Make(v, 300, "gpt", "ntfs", "OLD", "T"); File.WriteAllBytes(@"T:\big.bin", data);
+        var speed = SpeedTest.Run(@"T:\", new DriveInfo("T").AvailableFreeSpace, null, CancellationToken.None, 1); Console.WriteLine("  read " + SpeedResult.Rate(speed.Read) + " write " + SpeedResult.Rate(speed.Write) + " small " + SpeedResult.Rate(speed.SmallRead) + " / " + SpeedResult.Rate(speed.SmallWrite));
+        Ok(speed.Read > 0 && speed.Write > 0 && speed.SmallRead > 0 && speed.SmallWrite > 0 && Directory.GetFiles(@"T:\").Length == 1 && File.ReadAllBytes(@"T:\big.bin").SequenceEqual(data), "speed test works and leaves files alone");
+        bool busy; using (var s = p.OpenSource(p.List().Single(), out busy)) Ok(HealthTest.Read(s, null, CancellationToken.None).Passed, "read check passes"); Ok(File.Exists(@"T:\big.bin"), "read check keeps files");
+        foreach (var full in new[] { false, true }) using (var t = p.OpenTarget(p.List().Single())) { var h = HealthTest.Write(t, full, null, CancellationToken.None); Ok(h.Passed && !h.Fake, (full ? "full" : "quick") + " test passes a good drive"); }
+        foreach (var fs in new[] { "FAT32", "exFAT", "NTFS" })
+        {
+            var d = p.List().Single(); p.Format(d, fs, "My stick"); string r = p.Folder(d); var i = new DriveInfo(r);
+            Ok(i.DriveFormat == fs && i.VolumeLabel.Equals("My stick", StringComparison.OrdinalIgnoreCase) && i.TotalSize > 290000000, "format as " + fs + ": " + i.VolumeLabel + ", " + Text.Size(i.TotalSize));
+            File.WriteAllBytes(r + "x.bin", data); Ok(File.ReadAllBytes(r + "x.bin").SequenceEqual(data) && ChkDsk(r), "format as " + fs + ": holds files and passes the disk check"); Detach(v); Attach(v); r = p.Folder(p.List().Single()); Ok(r != null && File.Exists(r + "x.bin"), "format as " + fs + ": still there after plugging in again");
+        }
+        p.SplitOver = 1000000; p.SplitMB = 1; string iso = Path.GetFullPath(@"test\fake-windows.iso"); Ok(p.IsWindowsIso(iso), "Windows ISO recognised");
+        p.MakeWindowsUsb(iso, p.List().Single(), true, null, CancellationToken.None); string w = p.Folder(p.List().Single());
+        Ok(new DriveInfo(w).DriveFormat == "FAT32" && File.ReadAllText(w + @"efi\boot\bootx64.efi").Trim() == "efi" && File.Exists(w + @"sources\install.swm") && File.Exists(w + @"sources\install2.swm") && !File.Exists(w + @"sources\install.wim"), "Windows install USB: files copied and the big one split");
+        Ok(!DriveInfo.GetDrives().Any(d => d.DriveType == DriveType.CDRom && d.IsReady && d.VolumeLabel == "FAKEWIN"), "Windows install USB: ISO closed again"); Detach(v);
+        string me = Assembly.GetExecutingAssembly().Location; Ok(Startup.Set(me, true) && Startup.IsOn && Startup.Set(me, false) && !Startup.IsOn, "start with Windows turns on and off");
+    }
+
+    // ---- things that need no disks
+    class Fake : ITarget, ISource
+    {
+        readonly byte[] real; readonly long says; readonly bool wraps;
+        public Fake(long says, int realSize, bool wraps) { this.says = says; real = new byte[realSize]; this.wraps = wraps; }
+        public bool IsDevice { get { return true; } } public long Capacity { get { return says; } } public long Length { get { return says; } } public int SectorSize { get { return 512; } } public long BadSectors { get { return 0; } }
+        public void Write(long o, byte[] b, int at, int n) { for (int i = 0; i < n; i += 512) { long x = o + i; if (x >= real.Length) { if (!wraps) continue; x %= real.Length; } Array.Copy(b, at + i, real, x, 512); } }
+        public void Read(long o, byte[] b, int n) { for (int i = 0; i < n; i += 512) { long x = o + i; if (x >= real.Length) { if (!wraps) { Array.Clear(b, i, 512); continue; } x %= real.Length; } Array.Copy(real, x, b, i, 512); } }
+        public void Finish() { } public ISource OpenForVerify(long l) { return this; } public void Dispose() { }
+    }
+    static void Basics(string dir)
+    {
+        foreach (var wraps in new[] { false, true }) foreach (var full in new[] { false, true })
+        {
+            var h = HealthTest.Write(new Fake(6000L << 20, 501 << 20, wraps), full, null, CancellationToken.None);
+            Ok(h.Fake && h.RealSize > 400L << 20 && h.RealSize < 620L << 20, "fake stick caught (" + (wraps ? "wraps" : "drops") + ", " + (full ? "full" : "quick") + "): really " + Text.Size(h.RealSize));
+        }
+        string f = Path.Combine(dir, "s.json"); File.Delete(f); var s = Settings.LoadFile(f); s.Dark = true; s.Note("Clone", "Done", true); var a = new AutoBackup { Key = "k", Name = "San/Disk: x", Folder = dir, Keep = 2 }; s.Auto.Add(a);
+        var now = new DateTime(2026, 12, 25, 18, 0, 0); var made = new List<string>(); File.WriteAllText(Path.Combine(dir, "other.img.gz"), "mine");
+        for (int i = 0; i < 4; i++) { string n = AutoRules.NewFile(a, now.AddMinutes(i * 3)); File.WriteAllText(n, "x"); made.Add(n); AutoRules.Finished(a, n, now); }
+        Ok(made.Distinct().Count() == 4 && made.Count(File.Exists) == 2 && File.Exists(made[3]) && File.Exists(Path.Combine(dir, "other.img.gz")), "auto backup keeps the newest and never touches other files");
+        Ok(!AutoRules.Due(a, false, now.AddMinutes(1)) && AutoRules.Due(a, false, now.AddMinutes(5)) && !AutoRules.Due(a, true, now.AddHours(3)) && AutoRules.Due(a, true, now.AddHours(13)), "auto backup timing");
+        s.Save(); var t = Settings.LoadFile(f); Ok(t.IsDark && t.History.Count == 1 && t.Auto[0].Files.Count == 2 && t.Auto[0].Keep == 2, "settings are remembered"); File.WriteAllText(f, "{broken"); Ok(Settings.LoadFile(f).Auto.Count == 0, "damaged settings don't stop the app");
+        Ok(Extractor.SafeName("..\\..\\evil.exe") == ".._.._evil.exe" && Extractor.SafeName("..") == "_" && Extractor.SafeName("con.txt") == "_con.txt" && !Extractor.SafeName("a/b:c").Any(c => "/\\:".Contains(c)), "odd names in a backup can't escape the folder");
+        string l = Path.Combine(dir, "l.stwin"); var body = new byte[5000000]; new Random(2).NextBytes(body); using (var o = new ImageTarget(l, true, "pw")) { o.Write(0, body, 0, body.Length); o.Finish(); o.Keep(); }
+        Ok(ImageFile.Measure(l, "pw", null, CancellationToken.None) == body.Length, "locked file opens"); var raw = File.ReadAllBytes(l);
+        raw[raw.Length / 2] ^= 1; File.WriteAllBytes(l, raw); Ok(Err(() => ImageFile.Measure(l, "pw", null, CancellationToken.None)) != null, "changed locked file refused"); raw[raw.Length / 2] ^= 1;
+        File.WriteAllBytes(l, raw.Take(raw.Length * 2 / 3).ToArray()); Ok(Err(() => ImageFile.Measure(l, "pw", null, CancellationToken.None)) != null, "cut-off locked file refused");
+    }
+
+    class NoDrives : IDriveProvider
+    {
+        public List<UsbDrive> List() { return new List<UsbDrive>(); } public HashSet<int> DisksOf(string p) { return new HashSet<int>(); } public ISource OpenSource(UsbDrive d, out bool u) { throw new NotSupportedException(); } public ITarget OpenTarget(UsbDrive d) { throw new NotSupportedException(); }
+        public void KeepAwake(bool on) { } public string Folder(UsbDrive d) { return null; } public void Format(UsbDrive d, string s, string l) { } public void StretchNtfs(UsbDrive d) { } public bool IsWindowsIso(string i) { return false; } public void MakeWindowsUsb(string i, UsbDrive d, bool v, IProgress<Progress> p, CancellationToken c) { } public string Eject(UsbDrive d) { return null; }
+    }
+    static void Shots(string to)
+    {
+        System.Windows.Forms.Application.EnableVisualStyles(); Directory.CreateDirectory(to);
+        var l = new List<UsbDrive> { new UsbDrive { Number = 2, Name = "SanDisk Ultra", Size = 61530439680, Letters = "E:", Removable = true }, new UsbDrive { Number = 3, Name = "Kingston DataTraveler 3.0", Size = 61991813120, Letters = "F:", Removable = true }, new UsbDrive { Number = 4, Name = "Samsung BAR Plus", Size = 128320801792, Letters = "G:", Removable = true } };
+        foreach (var dark in new[] { false, true })
+        {
+            var s = Settings.LoadFile(Path.Combine(to, "none.json")); s.Dark = dark; s.History.Add(new HistoryItem { When = new DateTime(2026, 12, 25, 18, 30, 0), What = "Clone", Detail = "Done. The copy matches the original.", Ok = true }); s.History.Add(new HistoryItem { When = new DateTime(2026, 12, 25, 18, 10, 0), What = "Health test", Detail = "This USB isn't the size it claims", Ok = false });
+            s.Auto.Add(new AutoBackup { Key = "x", Name = "SanDisk Ultra", Folder = @"D:\Backups", Last = new DateTime(2026, 12, 25, 18, 0, 0) });
+            var f = new MainForm(new NoDrives(), s); f.Show(); for (int i = 0; i < 20; i++) { System.Windows.Forms.Application.DoEvents(); Thread.Sleep(50); }
+            f.TestFill(l);
+            for (int i = 0; i < f.PageCount; i++) { f.TestPage(i); System.Windows.Forms.Application.DoEvents(); using (var b = new System.Drawing.Bitmap(f.Width, f.Height)) { f.DrawToBitmap(b, new System.Drawing.Rectangle(0, 0, b.Width, b.Height)); b.Save(Path.Combine(to, (dark ? "d" : "l") + i + ".png")); } }
+            f.Dispose();
+        }
+        Ok(true, "every page opens in both themes");
     }
 }

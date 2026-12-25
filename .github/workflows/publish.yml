@@ -1,0 +1,41 @@
+name: Publish update
+
+# Every upload is built and tested. It is only published when someone clicks "Run workflow" on the Actions tab.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write # to post the release
+
+concurrency: publish
+
+jobs:
+  publish:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build
+        run: ./build.ps1
+
+      - name: Test
+        timeout-minutes: 15
+        run: |
+          ./out/Tests.exe "$PWD\out\StickTwin.exe" --disks
+          if ($LASTEXITCODE) { throw 'Tests failed.' }
+
+      - name: Publish
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = (Get-Content out/latest.json -Raw | ConvertFrom-Json).version
+          $tags = gh release list --limit 200 --json tagName --jq '.[].tagName'
+          if ($LASTEXITCODE) { throw 'Could not read the posted versions.' }
+          if ($tags -contains "v$v") { throw "Version $v is already posted, so there is nothing to publish." }
+          gh release create "v$v" out/StickTwin.exe out/latest.json out/StickTwin.zip --target $env:GITHUB_SHA --latest --title "StickTwin $v" --notes-file NOTES.txt
+          if ($LASTEXITCODE) { throw 'GitHub did not accept the release.' }
+          "StickTwin $v is posted. Open copies will offer it the next time they start." >> $env:GITHUB_STEP_SUMMARY

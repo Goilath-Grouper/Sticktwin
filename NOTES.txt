@@ -1,1 +1,1 @@
-Adds automatic update checks and one-click updating.
+Adds a setup wizard, with a choice between a normal install and a portable copy.

@@ -1,10 +1,14 @@
 StickTwin - USB cloner for Windows 10 and 11
 
-1. Unzip this folder, then double-click StickTwin.exe.
-2. Windows may say "Windows protected your PC" because the app is not signed.
-   Choose More info, then Run anyway.
-3. Say Yes to the administrator prompt. Copying a whole drive needs it.
+Open StickTwin.exe and say Yes to the administrator prompt.
+Copying a whole drive needs it.
 
-The USB you copy TO is completely erased. Try it on a stick you do not need first.
+If Windows says "Windows protected your PC", choose More info, then Run anyway.
+It appears because the app is not signed.
+
+The USB you copy TO is completely erased.
 
 New versions show up at the bottom of the window. Click the link to install one.
+
+If you used the portable copy, delete this folder to remove it.
+If you installed it, remove it in Windows Settings, under Apps.

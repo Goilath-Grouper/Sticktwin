@@ -26,6 +26,7 @@ jobs:
         run: |
           ./out/Tests.exe "$PWD\out\StickTwin.exe" --disks
           if ($LASTEXITCODE) { throw 'Tests failed.' }
+          ./test/installer.ps1
 
       - name: Publish
         if: github.event_name == 'workflow_dispatch'
@@ -36,6 +37,6 @@ jobs:
           $tags = gh release list --limit 200 --json tagName --jq '.[].tagName'
           if ($LASTEXITCODE) { throw 'Could not read the posted versions.' }
           if ($tags -contains "v$v") { throw "Version $v is already posted, so there is nothing to publish." }
-          gh release create "v$v" out/StickTwin.exe out/latest.json out/StickTwin.zip --target $env:GITHUB_SHA --latest --title "StickTwin $v" --notes-file NOTES.txt
+          gh release create "v$v" out/StickTwin-Setup.exe out/StickTwin-Portable.zip out/StickTwin.exe out/latest.json --target $env:GITHUB_SHA --latest --title "StickTwin $v" --notes-file NOTES.txt
           if ($LASTEXITCODE) { throw 'GitHub did not accept the release.' }
           "StickTwin $v is posted. Open copies will offer it the next time they start." >> $env:GITHUB_STEP_SUMMARY

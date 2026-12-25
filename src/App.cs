@@ -27,6 +27,7 @@ namespace StickTwin
                 }
                 if (!fresh) { MessageBox.Show("StickTwin is already open.", "StickTwin"); return; }
                 Updater.CleanUp(Application.ExecutablePath);
+                Install.SyncVersion(Application.ExecutablePath);
                 Application.Run(new MainForm(new WindowsDrives()));
             }
         }
@@ -306,7 +307,7 @@ namespace StickTwin
         // ---- updates
         void ShowUpdateLink()
         {
-            string v = "StickTwin " + Updater.Current + "   ";
+            string v = "StickTwin " + Updater.Current + (Install.IsInstalled(Application.ExecutablePath) ? "" : " portable") + "   ";
             string link = available != null ? "Update to " + available.version : "Check for updates";
             update.Text = v + link; update.LinkArea = new LinkArea(v.Length, link.Length);
         }

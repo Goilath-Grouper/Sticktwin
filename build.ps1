@@ -14,5 +14,9 @@ $v = [Reflection.AssemblyName]::GetAssemblyName("$PWD\out\StickTwin.exe").Versio
 $json = [ordered]@{ version = $v; size = (Get-Item out\StickTwin.exe).Length; sha256 = (Get-FileHash out\StickTwin.exe).Hash.ToLower(); notes = (Get-Content NOTES.txt -Raw).Trim() } | ConvertTo-Json
 [IO.File]::WriteAllText("$PWD\out\latest.json", $json)
 Copy-Item README.txt out\README.txt
-Compress-Archive -Force out\StickTwin.exe, out\README.txt out\StickTwin.zip
+Compress-Archive -Force out\StickTwin.exe, out\README.txt out\StickTwin-Portable.zip
+$nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+if (!(Test-Path $nsis)) { choco install nsis -y --no-progress | Out-Null }
+& $nsis /V2 "/DVERSION=$v" installer.nsi
+if ($LASTEXITCODE) { throw 'The installer did not build.' }
 Write-Host "Built StickTwin $v"

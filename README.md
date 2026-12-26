@@ -1,6 +1,14 @@
 # StickTwin
 
-A USB cloner for Windows 10 and 11. Clone one USB to another, save a USB to an image file, or write an image file to a USB.
+A USB toolbox for Windows 10 and 11.
+
+- **Clone** one USB to several others at once, copying only the used space and filling a bigger stick
+- **Back up** a USB to a file, smaller or locked with a password, and **restore** it later
+- **Open a backup** and pull out single files
+- **Write** .img and .iso files, including Windows install USBs
+- **Format or repair** a broken or start-up USB
+- **Health test** for bad spots and fake sizes, and a **speed test**
+- **Auto backup** when a chosen USB is plugged in
 
 **Get it** from [Releases](../../releases/latest):
 
@@ -9,6 +17,6 @@ A USB cloner for Windows 10 and 11. Clone one USB to another, save a USB to an i
 
 Both check for new versions when they open. The other files there are used by the updater.
 
-The USB you copy **to** is completely erased.
+Any USB you copy **to**, format or run an erasing test on is completely erased.
 
 **Post an update:** Actions > Publish update > Run workflow.

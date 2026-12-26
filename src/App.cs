@@ -78,11 +78,11 @@ namespace StickTwin
             for (int i = 0; i < pages.Count; i++)
             {
                 var p = pages[i];
-                var b = new Button { Text = p.Name, Tag = "nav", Location = new Point(8, 60 + i * 42), Size = new Size(172, 38), TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(6, 0, 0, 0) };
+                var b = new Btn { Text = p.Name, Tag = "nav", Location = new Point(8, 60 + i * 42), Size = new Size(172, 38), TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(6, 0, 0, 0) };
                 b.FlatStyle = FlatStyle.Flat; b.FlatAppearance.BorderSize = 0; b.Click += (s, e) => ShowPage(p); nav.Add(b); side.Controls.Add(b); Controls.Add(p.Body);
             }
             hint = new Label { Location = new Point(208, 506), Size = new Size(400, 46), Tag = "soft", TextAlign = ContentAlignment.MiddleLeft };
-            start = new Button { Location = new Point(632, 506), Size = new Size(160, 46), Font = new Font(Font.FontFamily, 11f, FontStyle.Bold) };
+            start = new Btn { Location = new Point(632, 506), Size = new Size(160, 46), Font = new Font(Font.FontFamily, 11f, FontStyle.Bold) };
             start.Click += (s, e) => { if (running != null) AskCancel(); else Begin(); };
             bar = new Bar { Location = new Point(208, 562), Size = new Size(584, 10) };
             status = new Label { Location = new Point(206, 578), Size = new Size(588, 22), Font = new Font(Font, FontStyle.Bold), AutoEllipsis = true };
@@ -126,15 +126,15 @@ namespace StickTwin
         }
         T Add<T>(Page p, T c, int h, int gap = 6, int x = L, int w = W) where T : Control { c.Location = new Point(x, p.Y); c.Size = new Size(w, h); p.Body.Controls.Add(c); p.Y += h + gap; return c; }
         Label Head(Page p, string t, bool danger = false) { return Add(p, new Label { Text = t, Font = new Font(Font, FontStyle.Bold), Tag = danger ? "danger" : null }, 22, 2, 2); }
-        CheckBox Check(Page p, string t, bool on = false) { return Add(p, new CheckBox { Text = t, Checked = on }, 26, 2); }
-        RadioButton Radio(Page p, string t, bool on = false) { return Add(p, new RadioButton { Text = t, Checked = on }, 26, 2); }
+        CheckBox Check(Page p, string t, bool on = false) { return Add<CheckBox>(p, new Chk { Text = t, Checked = on }, 26, 2); }
+        RadioButton Radio(Page p, string t, bool on = false) { return Add<RadioButton>(p, new Rad { Text = t, Checked = on }, 26, 2); }
         Picker Pick(Page p, int w = W) { var c = Add(p, new Picker(), 30, 12, L, w); c.SelectedIndexChanged += (s, e) => Sync(); pickers.Add(c); return c; }
         CheckedListBox PickMany(Page p)
         {
             var c = Add(p, new CheckedListBox { CheckOnClick = true, IntegralHeight = false, BorderStyle = BorderStyle.FixedSingle }, 108, 10);
             c.ItemCheck += (s, e) => BeginInvoke((Action)Sync); lists.Add(c); return c;
         }
-        Button SmallButton(Page p, string t, int x, int y, int w, Action a) { var b = new Button { Text = t, Location = new Point(x, y), Size = new Size(w, 32) }; b.Click += (s, e) => a(); p.Body.Controls.Add(b); return b; }
+        Button SmallButton(Page p, string t, int x, int y, int w, Action a) { var b = new Btn { Text = t, Location = new Point(x, y), Size = new Size(w, 32) }; b.Click += (s, e) => a(); p.Body.Controls.Add(b); return b; }
         Label FileRow(Page p, string button, Action a)
         {
             int y = p.Y; var l = Add(p, new Label { AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft }, 34, 10, 2, 450);
@@ -270,7 +270,7 @@ namespace StickTwin
             Head(p, "Format"); system = Add(p, new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat }, 30, 12);
             system.Items.AddRange(new object[] { "exFAT – best for most sticks, any file size", "FAT32 – for TVs, cars and consoles, files up to 4 GB", "NTFS – for Windows PCs only" }); system.SelectedIndex = 0;
             Head(p, "Name (optional)"); label = Add(p, new TextBox { MaxLength = 11 }, 28, 12, L, 200); External(p);
-            p.Missing = () => formatDrive.Drive == null ? "Plug in the USB you want to format." : null;
+            p.Missing = () => formatDrive.Drive == null ? (formatDrive.Items.Count > 0 ? "Pick" : "Plug in") + " the USB you want to format." : null;
             p.Prepare = () =>
             {
                 var d = formatDrive.Drive; string fs = new[] { "exFAT", "FAT32", "NTFS" }[system.SelectedIndex], n = label.Text; if (!Erase(new List<UsbDrive> { d })) return null;
@@ -284,7 +284,7 @@ namespace StickTwin
             Head(p, "USB to test"); healthDrive = Pick(p);
             Head(p, "Kind of test"); var read = Radio(p, "Read check: reads every spot. Your files stay.", true); var quick = Radio(p, "Quick size check: spots fake sticks in a few minutes. Erases everything."); var full = Radio(p, "Full test: writes and reads every spot, the most thorough. Erases everything.");
             p.Y += 6; Add(p, new Label { Tag = "soft", Text = "After a test that erases, a good stick is formatted so you can use it right away." }, 24); External(p);
-            p.Missing = () => healthDrive.Drive == null ? "Plug in the USB you want to test." : null;
+            p.Missing = () => healthDrive.Drive == null ? (healthDrive.Items.Count > 0 ? "Pick" : "Plug in") + " the USB you want to test." : null;
             p.Prepare = () =>
             {
                 var d = healthDrive.Drive; var m = read.Checked ? HealthMode.Read : quick.Checked ? HealthMode.Quick : HealthMode.Full;

@@ -151,6 +151,8 @@ static class Tests
             var h = Cloner.ReadHead(s); var l = Layout.Parse(h, h.Length, 512, s.Length); var bad = new List<string>(); int n = 0;
             foreach (var x in l.Parts) { Volume v = null; try { v = Volume.Open(new DiskReader(s), x.Start, x.Length); } catch (VolumeException) { } if (v != null) n += Extractor.Save(v, v.List(v.Root).Where(e => !e.Name.StartsWith("System") && !e.Name.StartsWith("$")).ToList(), to, bad, null, CancellationToken.None); }
             foreach (var x in bad) Console.WriteLine("  " + x);
+            var vols = new List<Volume>(); foreach (var x in l.Parts) try { var v = Volume.Open(new DiskReader(s), x.Start, x.Length); if (v != null) vols.Add(v); } catch (VolumeException) { }
+            using (var w = new BrowseForm("x.img", vols)) { w.Show(); for (int i = 0; i < 10; i++) { System.Windows.Forms.Application.DoEvents(); Thread.Sleep(20); } int rows = w.Controls.OfType<System.Windows.Forms.ListView>().Single().Items.Count; Ok(rows >= 3, k + ": backup window lists the files"); }
             Ok(n == 302 && bad.Count == 0 && File.ReadAllBytes(Path.Combine(to, "big.bin")).SequenceEqual(data) && File.ReadAllText(Path.Combine(to, @"folder\inner\file number 250.txt")) == "250", k + ": files opened from the backup (" + n + ")");
         }
     }
@@ -235,6 +237,15 @@ static class Tests
             var f = new MainForm(new NoDrives(), s); f.StartPosition = System.Windows.Forms.FormStartPosition.Manual; f.Location = new System.Drawing.Point(10, 10); f.Show(); for (int i = 0; i < 20; i++) { System.Windows.Forms.Application.DoEvents(); Thread.Sleep(50); }
             f.TestFill(l);
             for (int i = 0; i < f.PageCount; i++) { f.TestPage(i); for (int q = 0; q < 6; q++) { System.Windows.Forms.Application.DoEvents(); Thread.Sleep(30); } using (var b = new System.Drawing.Bitmap(f.ClientSize.Width, f.ClientSize.Height)) using (var g = System.Drawing.Graphics.FromImage(b)) { try { g.CopyFromScreen(f.PointToScreen(System.Drawing.Point.Empty), System.Drawing.Point.Empty, b.Size); } catch (System.ComponentModel.Win32Exception) { } b.Save(Path.Combine(to, (dark ? "d" : "l") + i + ".png")); } }
+            if (dark)
+            {
+                Action<System.Threading.Tasks.Task> wait = t => { for (int i = 0; i < 600 && !t.IsCompleted; i++) { System.Windows.Forms.Application.DoEvents(); Thread.Sleep(20); } };
+                s.Quiet = true; int had = s.History.Count; f.TestPage(0);
+                wait(f.RunJob("Clone", (pr, c) => { for (int i = 1; i <= 10; i++) { pr.Report(new Progress { Phase = "Copying", Done = i * 100000000L, Total = 1000000000, BytesPerSecond = 5e7, Left = TimeSpan.FromSeconds(10 - i) }); Thread.Sleep(20); } return new Outcome { Head = "Done.", More = "ok" }; }));
+                wait(f.RunJob("Clone", (pr, c) => { throw new CloneException("The target USB was unplugged or stopped responding."); }));
+                wait(f.RunJob("Clone", (pr, c) => { throw new OperationCanceledException(); }));
+                Ok(s.History.Count == had + 3 && s.History[2].Ok && !s.History[1].Ok && s.History[1].Detail.Contains("unplugged") && s.History[0].Detail.StartsWith("Cancelled"), "jobs run from the window and land in the history");
+            }
             f.Dispose();
         }
         Ok(true, "every page opens in both themes");

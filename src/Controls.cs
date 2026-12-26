@@ -48,6 +48,20 @@ namespace StickTwin
         }
     }
 
+    /// <summary>Windows draws greyed-out text too dark for the dark theme, so these redraw it.</summary>
+    static class Grey
+    {
+        public static void Text(Control c, Graphics g, Rectangle r, TextFormatFlags how)
+        {
+            using (var b = new SolidBrush(c.BackColor)) g.FillRectangle(b, r);
+            TextRenderer.DrawText(g, c.Text.Replace("&", ""), c.Font, r, Theme.Soft, how | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+        }
+        public static Rectangle AfterBox(Control c) { int x; using (var g = c.CreateGraphics()) x = CheckBoxRenderer.GetGlyphSize(g, System.Windows.Forms.VisualStyles.CheckBoxState.UncheckedNormal).Width + 3; return new Rectangle(x, 0, c.Width - x, c.Height); }
+    }
+    class Btn : Button { protected override void OnPaint(PaintEventArgs e) { base.OnPaint(e); if (!Enabled && Tag as string != "nav") Grey.Text(this, e.Graphics, Rectangle.Inflate(ClientRectangle, -2, -2), TextFormatFlags.HorizontalCenter); } }
+    class Chk : CheckBox { protected override void OnPaint(PaintEventArgs e) { base.OnPaint(e); if (!Enabled) Grey.Text(this, e.Graphics, Grey.AfterBox(this), TextFormatFlags.Left); } }
+    class Rad : RadioButton { protected override void OnPaint(PaintEventArgs e) { base.OnPaint(e); if (!Enabled) Grey.Text(this, e.Graphics, Grey.AfterBox(this), TextFormatFlags.Left); } }
+
     class Bar : Control
     {
         double v;
@@ -63,13 +77,12 @@ namespace StickTwin
     /// <summary>Drop-down of drives, drawn by hand so it is readable in both themes and while disabled.</summary>
     class Picker : ComboBox
     {
-        public string Empty = "No USB found";
         public Picker() { DropDownStyle = ComboBoxStyle.DropDownList; FlatStyle = FlatStyle.Flat; DrawMode = DrawMode.OwnerDrawFixed; ItemHeight = 22; }
         protected override void OnDrawItem(DrawItemEventArgs e)
         {
             bool hot = (e.State & DrawItemState.Selected) != 0 && (e.State & DrawItemState.ComboBoxEdit) == 0;
             using (var b = new SolidBrush(hot ? Theme.Accent : Theme.Card)) e.Graphics.FillRectangle(b, e.Bounds);
-            string t = e.Index >= 0 ? Items[e.Index].ToString() : Empty;
+            string t = e.Index >= 0 ? Items[e.Index].ToString() : Items.Count > 0 ? "Pick a USB" : "No USB found";
             TextRenderer.DrawText(e.Graphics, t, Font, e.Bounds, hot ? Color.White : e.Index < 0 || !Enabled ? Theme.Soft : Theme.Ink, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
         }
         public UsbDrive Drive { get { return SelectedItem as UsbDrive; } }
@@ -90,8 +103,8 @@ namespace StickTwin
                 var a = new TextBox { Location = new Point(18, make ? 64 : 44), Width = 364, UseSystemPasswordChar = true, AccessibleName = "Password" };
                 var b = new TextBox { Location = new Point(18, 122), Width = 364, UseSystemPasswordChar = true, Visible = make, AccessibleName = "Password again" };
                 var l = new Label { Location = new Point(16, 98), Size = new Size(360, 22), Text = "Type it again", Visible = make };
-                var ok = new Button { Text = "OK", Size = new Size(90, 32), Location = new Point(196, make ? 164 : 94), Enabled = false, DialogResult = DialogResult.OK };
-                var no = new Button { Text = "Cancel", Size = new Size(90, 32), Location = new Point(292, make ? 164 : 94), DialogResult = DialogResult.Cancel };
+                var ok = new Btn { Text = "OK", Size = new Size(90, 32), Location = new Point(196, make ? 164 : 94), Enabled = false, DialogResult = DialogResult.OK };
+                var no = new Btn { Text = "Cancel", Size = new Size(90, 32), Location = new Point(292, make ? 164 : 94), DialogResult = DialogResult.Cancel };
                 EventHandler check = (s, e) => { ok.Enabled = a.Text != "" && (!make || a.Text == b.Text); l.Text = make && b.Text != "" && a.Text != b.Text ? "Type it again (they don't match yet)" : "Type it again"; };
                 a.TextChanged += check; b.TextChanged += check;
                 f.Controls.AddRange(new Control[] { note, a, l, b, ok, no }); f.AcceptButton = ok; f.CancelButton = no; Theme.Apply(f); Theme.TitleBar(f);
@@ -112,7 +125,7 @@ namespace StickTwin
         {
             this.vols = vols; Text = "Inside " + name; Font = new Font("Segoe UI", 9.75f); AutoScaleDimensions = new SizeF(96, 96); AutoScaleMode = AutoScaleMode.Dpi;
             ClientSize = new Size(700, 480); StartPosition = FormStartPosition.CenterParent; ShowInTaskbar = false; MinimizeBox = false;
-            up = new Button { Text = "Up", Dock = DockStyle.Fill }; save = new Button { Text = "Save selected files…", Dock = DockStyle.Fill };
+            up = new Btn { Text = "Up", Dock = DockStyle.Fill }; save = new Btn { Text = "Save selected files…", Dock = DockStyle.Fill };
             var t = new TableLayoutPanel { Dock = DockStyle.Top, Height = 44, ColumnCount = 4, Padding = new Padding(6, 5, 6, 5) };
             t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 60)); t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 170)); t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 170));
             t.Controls.Add(up, 0, 0); t.Controls.Add(parts, 1, 0); t.Controls.Add(where, 2, 0); t.Controls.Add(save, 3, 0);

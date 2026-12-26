@@ -232,9 +232,9 @@ static class Tests
         {
             var s = Settings.LoadFile(Path.Combine(to, "none.json")); s.Dark = dark; s.History.Add(new HistoryItem { When = new DateTime(2026, 12, 25, 18, 30, 0), What = "Clone", Detail = "Done. The copy matches the original.", Ok = true }); s.History.Add(new HistoryItem { When = new DateTime(2026, 12, 25, 18, 10, 0), What = "Health test", Detail = "This USB isn't the size it claims", Ok = false });
             s.Auto.Add(new AutoBackup { Key = "x", Name = "SanDisk Ultra", Folder = @"D:\Backups", Last = new DateTime(2026, 12, 25, 18, 0, 0) });
-            var f = new MainForm(new NoDrives(), s); f.Show(); for (int i = 0; i < 20; i++) { System.Windows.Forms.Application.DoEvents(); Thread.Sleep(50); }
+            var f = new MainForm(new NoDrives(), s); f.StartPosition = System.Windows.Forms.FormStartPosition.Manual; f.Location = new System.Drawing.Point(10, 10); f.Show(); for (int i = 0; i < 20; i++) { System.Windows.Forms.Application.DoEvents(); Thread.Sleep(50); }
             f.TestFill(l);
-            for (int i = 0; i < f.PageCount; i++) { f.TestPage(i); System.Windows.Forms.Application.DoEvents(); using (var b = new System.Drawing.Bitmap(f.Width, f.Height)) { f.DrawToBitmap(b, new System.Drawing.Rectangle(0, 0, b.Width, b.Height)); b.Save(Path.Combine(to, (dark ? "d" : "l") + i + ".png")); } }
+            for (int i = 0; i < f.PageCount; i++) { f.TestPage(i); for (int q = 0; q < 6; q++) { System.Windows.Forms.Application.DoEvents(); Thread.Sleep(30); } using (var b = new System.Drawing.Bitmap(f.ClientSize.Width, f.ClientSize.Height)) using (var g = System.Drawing.Graphics.FromImage(b)) { try { g.CopyFromScreen(f.PointToScreen(System.Drawing.Point.Empty), System.Drawing.Point.Empty, b.Size); } catch (System.ComponentModel.Win32Exception) { } b.Save(Path.Combine(to, (dark ? "d" : "l") + i + ".png")); } }
             f.Dispose();
         }
         Ok(true, "every page opens in both themes");

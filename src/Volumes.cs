@@ -14,9 +14,16 @@ namespace StickTwin
     public class HeadSource : ISource
     {
         readonly byte[] h;
+        long at2 = -1; byte[] h2;
+        /// <summary>Also remembers the start of the last partition, which can lie further in.</summary>
+        public void Remember(long at, byte[] b) { at2 = at; h2 = b; }
         public HeadSource(byte[] head, long length, int ss) { h = head; Length = length; SectorSize = ss; }
         public long Length { get; private set; } public int SectorSize { get; private set; } public long BadSectors { get { return 0; } }
-        public void Read(long o, byte[] b, int n) { if (o + n > h.Length) throw new VolumeException("out of reach"); Array.Copy(h, o, b, 0, n); }
+        public void Read(long o, byte[] b, int n)
+        {
+            if (at2 >= 0 && o >= at2 && o + n <= at2 + h2.Length) { Array.Copy(h2, o - at2, b, 0, n); return; }
+            if (o + n > h.Length) throw new VolumeException("out of reach"); Array.Copy(h, o, b, 0, n);
+        }
         public void Dispose() { }
     }
 

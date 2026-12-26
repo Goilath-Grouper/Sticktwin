@@ -109,7 +109,6 @@ namespace StickTwin
                 g.newFat = (heap - x.FatAt) / x.Sector; g.ShiftFrom = x.Heap; g.ShiftBy = add;
                 if (g.newClusters - x.Clusters <= ((g.newClusters + 7) / 8 + x.Cluster - 1) / x.Cluster) return null;
             }
-            if (g.ShiftFrom < MB && g.ShiftBy > 0) { note = "Its layout can't be stretched, so the extra space was left unused."; return null; }
             return g;
         }
 

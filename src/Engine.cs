@@ -476,7 +476,17 @@ namespace StickTwin
         {
             var i = new SourceInfo { Head = Cloner.ReadHead(src) };
             i.Layout = Layout.Parse(i.Head, i.Head.Length, src.SectorSize, src.Length);
-            i.Reader = new DiskReader(canSeek ? src : new HeadSource(i.Head, src.Length, src.SectorSize));
+            if (canSeek) i.Reader = new DiskReader(src);
+            else
+            {
+                var h = new HeadSource(i.Head, src.Length, src.SectorSize); i.Reader = new DiskReader(h);
+                var last = i.Layout.Parts.OrderBy(p => p.Start).LastOrDefault();
+                if (last != null && last.Start / 65536 * 65536 >= i.Head.Length)
+                {
+                    long at = last.Start / 65536 * 65536; var b = new byte[(int)Math.Min(1 << 20, src.Length - at)];
+                    src.Read(at, b, b.Length); h.Remember(at, b);
+                }
+            }
             if (usedOnly && canSeek) i.Map = UsedMap.Build(i.Reader, i.Layout, src.Length);
             return i;
         }

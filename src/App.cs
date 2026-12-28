@@ -66,7 +66,7 @@ namespace StickTwin
         readonly IDriveProvider drives; readonly Settings settings; readonly string exe = Application.ExecutablePath;
         readonly List<Page> pages = new List<Page>(); readonly List<Button> nav = new List<Button>(); Page page;
         readonly List<Picker> pickers = new List<Picker>(); readonly List<CheckedListBox> lists = new List<CheckedListBox>();
-        readonly Label status, detail, hint; readonly Button start; readonly Bar bar; readonly LinkLabel update, logLink; readonly NotifyIcon tray;
+        readonly Label status, detail, hint; readonly Button start; readonly Bar bar; readonly LinkLabel update; readonly Button logLink; readonly NotifyIcon tray;
         readonly System.Windows.Forms.Timer settle = new System.Windows.Forms.Timer { Interval = 900 };
         readonly Updater updater = new Updater(); UpdateInfo available;
         List<UsbDrive> found = new List<UsbDrive>(); HashSet<string> present; readonly Queue<AutoBackup> due = new Queue<AutoBackup>();
@@ -97,10 +97,10 @@ namespace StickTwin
             start = new Btn { Location = new Point(632, 506), Size = new Size(160, 46), Font = new Font(Font.FontFamily, 11f, FontStyle.Bold) };
             start.Click += (s, e) => { if (running != null) AskCancel(); else Begin(); };
             bar = new Bar { Location = new Point(208, 562), Size = new Size(584, 10) };
-            logLink = new LinkLabel { Text = "Save log for Claude", Location = new Point(644, 578), Size = new Size(150, 22), TextAlign = ContentAlignment.TopRight, LinkBehavior = LinkBehavior.HoverUnderline, Visible = false };
-            logLink.LinkClicked += (s, e) => SaveLog();
+            logLink = new Btn { Text = "Save log for Claude", Location = new Point(642, 577), Size = new Size(150, 28), Visible = false };
+            logLink.Click += (s, e) => SaveLog();
             status = new Label { Location = new Point(206, 578), Size = new Size(434, 22), Font = new Font(Font, FontStyle.Bold), AutoEllipsis = true };
-            detail = new Label { Location = new Point(206, 600), Size = new Size(588, 48), Tag = "soft", AutoEllipsis = true };
+            detail = new Label { Location = new Point(206, 606), Size = new Size(588, 42), Tag = "soft", AutoEllipsis = true };
             Controls.AddRange(new Control[] { hint, start, bar, status, logLink, detail });
 
             tray = new NotifyIcon { Text = "StickTwin", Icon = Icon, ContextMenuStrip = new ContextMenuStrip() };

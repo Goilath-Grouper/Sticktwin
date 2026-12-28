@@ -29,8 +29,16 @@ namespace StickTwin
         }
     }
 
+    /// <summary>One partition as Windows sees it.</summary>
+    public class UsbPart { public string Path, Folder, Info; public int Number; public override string ToString() { return Info; } }
+
     public interface IDriveProvider
     {
+        string MountIso(string file);            // returns the new drive, such as E:\
+        void UnmountIso(string folder);
+        List<UsbPart> Parts(UsbDrive d);
+        void SetLetter(UsbPart p, char letter);  // changes the letter if it already has one
+        void RemoveLetter(UsbPart p);
         List<UsbDrive> List();
         /// <summary>Numbers of the physical disks that hold this file or folder. Empty for network paths.</summary>
         HashSet<int> DisksOf(string path);
@@ -96,6 +104,9 @@ namespace StickTwin
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool SetVolumeMountPointW(string root, string vol);
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool DeleteVolumeMountPointW(string root);
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool FlushFileBuffers(SafeFileHandle h);
@@ -534,8 +545,8 @@ namespace StickTwin
         // ---- Windows install USBs
         class Iso : IDisposable
         {
-            readonly string path; readonly bool ours; public string Root;
-            static string Shell(string cmd, string path)
+            readonly string path; bool ours; public string Root; public void Keep() { ours = false; }
+            public static string Shell(string cmd, string path)
             {
                 string o; RunTool(System32(@"WindowsPowerShell\v1.0\powershell.exe"), "-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"" + cmd + "\"", out o, new Dictionary<string, string> { { "STICKTWIN_ISO", path } });
                 return o.Trim();
@@ -551,6 +562,38 @@ namespace StickTwin
             }
             public bool IsWindows { get { return File.Exists(Root + @"sources\boot.wim") && Directory.Exists(Root + @"efi\boot") && new[] { "wim", "esd", "swm" }.Any(x => File.Exists(Root + @"sources\install." + x)); } }
             public void Dispose() { if (ours) Shell("Dismount-DiskImage -ImagePath $env:STICKTWIN_ISO | Out-Null", path); }
+        }
+        public string MountIso(string file) { using (var i = new Iso(file)) { i.Keep(); return i.Root; } }
+        public void UnmountIso(string folder)
+        {
+            if (folder == null || folder.Length < 1 || !char.IsLetter(folder[0])) return;
+            if (Iso.Shell("$l=$env:STICKTWIN_ISO; try { Get-Volume -DriveLetter $l -ErrorAction Stop | Get-DiskImage -ErrorAction Stop | Dismount-DiskImage -ErrorAction Stop | Out-Null; 'DONE' } catch { 'NO ' + $_ }", folder.Substring(0, 1)).IndexOf("DONE") < 0)
+                throw new CloneException("Windows couldn't unmount " + folder.Substring(0, 2) + ". If it's a real disc, use the drive's own button. Otherwise close anything open on it and try again.");
+        }
+
+        public List<UsbPart> Parts(UsbDrive d)
+        {
+            return Pieces(d).Select((p, n) =>
+            {
+                string m = p.Mounts.FirstOrDefault(x => x.Length == 3), info = "Partition " + (n + 1) + "  ·  " + (m == null ? "not mounted" : m.Substring(0, 2));
+                if (m != null) try { var i = new DriveInfo(m); info += i.IsReady ? "  ·  " + (i.VolumeLabel == "" ? "no name" : i.VolumeLabel) + "  ·  " + i.DriveFormat + "  ·  " + Text.Size(i.TotalSize) : "  ·  Windows can't read it"; } catch (Exception) { }
+                return new UsbPart { Path = p.Path, Folder = m, Number = p.Number, Info = info };
+            }).ToList();
+        }
+        public void SetLetter(UsbPart p, char letter)
+        {
+            string to = char.ToUpperInvariant(letter) + ":\\"; if (p.Folder == to) return;
+            if (DriveInfo.GetDrives().Any(x => x.Name.StartsWith(to.Substring(0, 2), StringComparison.OrdinalIgnoreCase))) throw new CloneException("Letter " + to.Substring(0, 2) + " is already taken.");
+            string old = p.Folder; if (old != null) RemoveLetter(p);
+            if (Native.SetVolumeMountPointW(to, p.Path)) return;
+            int e = Marshal.GetLastWin32Error(); Log.Warn("Giving a letter failed, error " + e); if (old != null) Native.SetVolumeMountPointW(old, p.Path);
+            throw new CloneException("Windows couldn't mount it: " + new Win32Exception(e).Message);
+        }
+        public void RemoveLetter(UsbPart p)
+        {
+            if (p.Folder == null) return;
+            var l = Lock(p.Path, true, 8) ?? Lock(p.Path, false, 2); if (l == null) throw new CloneException("Something is using " + p.Folder.Substring(0, 2) + ". Close any files or folders open on it and try again.");
+            using (l) { Native.Ioctl(l, 0x90020); if (!Native.DeleteVolumeMountPointW(p.Folder)) throw new CloneException("Windows couldn't unmount it: " + new Win32Exception(Marshal.GetLastWin32Error()).Message); }
         }
         public bool IsWindowsIso(string iso) { using (var i = new Iso(iso)) return i.IsWindows; }
 

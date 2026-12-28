@@ -86,7 +86,7 @@ namespace StickTwin
             update = new LinkLabel { Location = new Point(14, 590), Size = new Size(170, 48), LinkBehavior = LinkBehavior.HoverUnderline };
             update.LinkClicked += (s, e) => { if (available != null) InstallUpdate(); else CheckForUpdate(true); }; side.Controls.Add(update);
 
-            BuildClone(); BuildSave(); BuildWrite(); BuildOpen(); BuildFormat(); BuildHealth(); BuildSpeed(); BuildAuto(); BuildHistory(); BuildSettings();
+            BuildClone(); BuildSave(); BuildWrite(); BuildGet(); BuildMount(); BuildOpen(); BuildFormat(); BuildHealth(); BuildSpeed(); BuildAuto(); BuildHistory(); BuildSettings();
             for (int i = 0; i < pages.Count; i++)
             {
                 var p = pages[i];
@@ -246,6 +246,109 @@ namespace StickTwin
             };
         }
         string OpenImage() { using (var d = new OpenFileDialog { Title = "Choose a file", Filter = "Backups and disk images|*.img;*.iso;*.stwin;*.bin;*.dd;*.raw;*.gz|All files|*.*" }) return d.ShowDialog(this) == DialogResult.OK ? d.FileName : null; }
+
+        // ---- download a system and write it
+        string getFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads"); ComboBox getOs; CheckedListBox getTo; Label getLabel;
+        void BuildGet()
+        {
+            var p = NewPage("Get an OS", "Download a system to a USB", "Gets the newest version from its official site, checks it, and makes a USB you can start a PC from to try or install it.", "Download and write");
+            Head(p, "System"); getOs = Add(p, new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, MaxDropDownItems = 20 }, 30, 10); getOs.Items.AddRange(Catalog.All.ToArray()); getOs.SelectedIndex = 0;
+            Head(p, "Save the download in"); getLabel = FileRow(p, "Change folder", () => { using (var d = new FolderBrowserDialog { Description = "Where should downloads go?", SelectedPath = getFolder }) if (d.ShowDialog(this) == DialogResult.OK) { getFolder = d.SelectedPath; Sync(); } });
+            Head(p, "USB to write to (gets erased)", true); getTo = PickMany(p);
+            var only = Check(p, "Only download the file, don't write a USB"); var keepIt = Check(p, "Keep the downloaded file afterwards", true); var verify = Check(p, "Check the USB when it's done (recommended)", true); External(p);
+            only.CheckedChanged += (s, e) => { keepIt.Enabled = verify.Enabled = !only.Checked; Sync(); }; getOs.SelectedIndexChanged += (s, e) => Sync();
+            Func<OsChoice> os = () => (OsChoice)getOs.SelectedItem;
+            p.Missing = () => { bool win = os().Page != null; p.Action = win && only.Checked ? "Open page" : only.Checked ? "Download" : "Download and write"; return only.Checked ? null : NeedTargets(getTo); };
+            p.Prepare = () =>
+            {
+                var o = os(); string folder = getFolder;
+                if (o.Page != null && only.Checked)
+                {
+                    OpenPage(o); Say("Opened Microsoft's page in your browser", "Microsoft only gives out " + o.Name + " there. Choose the ISO download.", Theme.Ink); return null;
+                }
+                var to = only.Checked ? new List<UsbDrive>() : Ticked(getTo); bool drop = !keepIt.Checked, check = verify.Checked;
+                if (to.Count > 0 && (OnSameDrive(Path.Combine(folder, "x"), to) || !Erase(to, (o.Page != null ? "Nothing is erased until " + o.Name + " has finished downloading.\n\n" : "StickTwin will download " + o.Name + " first, then write it. Nothing is erased until the download is checked.\n\n")))) return null;
+                if (o.Page != null) return Windows(o, folder, to, check, drop);
+                return (pr, c) =>
+                {
+                    pr.Report(new Progress { Phase = "Finding the newest " + o.Name }); var f = o.Find(); long size = Catalog.SizeOf(f);
+                    foreach (var d in to) if (size > d.Size) throw new CloneException(o.Name + " needs " + StickTwin.Text.Size(size) + ", but " + d + " is too small. Nothing was erased.");
+                    string iso = Catalog.Download(f, size, folder, pr, c);
+                    if (to.Count == 0) return new Outcome { Head = "Downloaded " + o.Name, More = "It matches the official fingerprint. Saved as " + f.Name + "." };
+                    var j = new JobSpec { Mode = Mode.Write, File = iso, To = to, Options = new CloneOptions { Verify = check } }; var r = Copied(Job.Run(drives, j, pr, c), j, false);
+                    if (r.Ok) { r.Head = "Done. Your " + o.Name + " USB is ready."; r.More = "Restart the PC with it plugged in and pick the USB from the boot menu (often F12, F11, F8 or Esc)."; if (drop) try { File.Delete(iso); } catch (IOException) { } }
+                    return r;
+                };
+            };
+        }
+
+        void OpenPage(OsChoice o) { System.Diagnostics.Process.Start("explorer.exe", "\"" + o.Page + "\""); }
+        Func<IProgress<Progress>, CancellationToken, Outcome> Windows(OsChoice o, string folder, List<UsbDrive> to, bool check, bool drop)
+        {
+            string iso = Catalog.FindWindows(folder, o.Name); var before = Catalog.IsosIn(folder);
+            if (iso != null && !Yes("You already have " + Path.GetFileName(iso) + ". Use it?\n\nChoose No to download a new one.", "Use the ISO you have?")) iso = null;
+            if (iso == null)
+            {
+                if (MessageBox.Show(this, "Microsoft only gives out Windows on its own page, so StickTwin will open it in your browser.\n\n1. On the page, choose the ISO download and pick your language. If it only offers the Media Creation Tool, run that and choose \"ISO file\".\n2. Save it in: " + folder + "\n\nLeave StickTwin open. It makes the USB by itself as soon as the download finishes.", "Download " + o.Name, MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK) return null;
+                OpenPage(o);
+            }
+            return (pr, c) =>
+            {
+                string f = iso ?? Catalog.WaitForIso(folder, before, pr, c); pr.Report(new Progress { Phase = "Checking the ISO" });
+                if (!drives.IsWindowsIso(f)) throw new CloneException(Path.GetFileName(f) + " isn't a Windows install ISO. Nothing was erased.");
+                var bad = new List<string>(); foreach (var d in to) try { drives.MakeWindowsUsb(f, d, check, pr, c); } catch (CloneException e) { if (to.Count == 1) throw; bad.Add(d + ": " + e.Message); }
+                if (bad.Count > 0) return new Outcome { Ok = false, Head = "Finished, with problems", More = string.Join("\n", bad.ToArray()) };
+                if (drop && iso == null) try { File.Delete(f); } catch (IOException) { }
+                return new Outcome { Head = "Done. Your " + o.Name + " USB is ready.", More = "Restart the PC with it plugged in and pick the USB from the boot menu (often F12, F11, F8 or Esc)." };
+            };
+        }
+
+        // ---- mount ISOs and USBs
+        Button mountIso; ListBox isoList; Picker mountDrive; ComboBox mountPart, letters; Button isoOff, partOn, partOff, partOpen, isoOpen; bool showing;
+        void BuildMount()
+        {
+            var p = NewPage("Mount", "Mount ISOs and USBs", "Open an ISO as if it were a disc, or give a USB a drive letter or take it away. Nothing is erased.", null);
+            Head(p, "ISO files"); int y = p.Y; isoList = Add(p, new ListBox { IntegralHeight = false, BorderStyle = BorderStyle.FixedSingle }, 108, 18, L, 450); isoList.SelectedIndexChanged += (s, e) => MountButtons();
+            mountIso = SmallButton(p, "Mount an ISO", 468, y, 120, () =>
+            {
+                string f; using (var d = new OpenFileDialog { Title = "Choose an ISO", Filter = "ISO files|*.iso|All files|*.*" }) { if (d.ShowDialog(this) != DialogResult.OK) return; f = d.FileName; }
+                Do("Mount", () => { string at = drives.MountIso(f); return new Outcome { Head = "Mounted as " + at.Substring(0, 2), More = "Find it in File Explorer. It stays until you unmount it or restart the PC." }; });
+            });
+            isoOpen = SmallButton(p, "Open", 468, y + 38, 120, () => Explore(Letter(isoList.SelectedItem)));
+            isoOff = SmallButton(p, "Unmount", 468, y + 76, 120, () => { string at = Letter(isoList.SelectedItem); if (at != null) Do("Unmount", () => { drives.UnmountIso(at); return new Outcome { Head = "Unmounted " + at.Substring(0, 2) }; }); });
+            Head(p, "USB drives"); mountDrive = Pick(p); mountDrive.SelectedIndexChanged += (s, e) => ShowParts();
+            mountPart = Add(p, new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat }, 30, 12); mountPart.SelectedIndexChanged += (s, e) => MountButtons();
+            y = p.Y; p.Body.Controls.Add(new Label { Text = "Letter", Location = new Point(2, y + 5), Size = new Size(50, 24) });
+            letters = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, Location = new Point(56, y + 2), Size = new Size(70, 28), AccessibleName = "Drive letter" }; p.Body.Controls.Add(letters);
+            partOn = SmallButton(p, "Mount", 140, y, 120, () => { var x = (UsbPart)mountPart.SelectedItem; char l = ((string)letters.SelectedItem)[0]; Do("Mount", () => { drives.SetLetter(x, l); return new Outcome { Head = "Mounted as " + l + ":" }; }); });
+            partOff = SmallButton(p, "Unmount", 268, y, 120, () => { var x = (UsbPart)mountPart.SelectedItem; Do("Unmount", () => { drives.RemoveLetter(x); return new Outcome { Head = "Unmounted " + x.Folder.Substring(0, 2), More = "Its files are hidden until you mount it again. To unplug the USB, use Eject in Settings." }; }); });
+            partOpen = SmallButton(p, "Open", 396, y, 120, () => Explore(((UsbPart)mountPart.SelectedItem).Folder)); p.Y += 44; External(p);
+        }
+        static string Letter(object item) { return item == null ? null : ((string)item).Substring(0, 2) + "\\"; }
+        void Explore(string at) { if (at != null) try { System.Diagnostics.Process.Start("explorer.exe", at); } catch (Exception e) { Tell("It couldn't be opened: " + e.Message); } }
+        async void Do(string what, Func<Outcome> act) { if (running != null || updating) return; Log.Click("Pressed: " + what); await RunJob(what, (pr, c) => act()); if (!IsDisposed) ShowMounts(); }
+        void ShowMounts()
+        {
+            if (isoList == null || showing) return; showing = true;
+            object was = isoList.SelectedItem; isoList.Items.Clear();
+            foreach (var d in DriveInfo.GetDrives().Where(d => d.DriveType == DriveType.CDRom)) try { if (d.IsReady) isoList.Items.Add(d.Name.Substring(0, 2) + "  " + d.VolumeLabel + "  ·  " + StickTwin.Text.Size(d.TotalSize)); } catch (IOException) { }
+            if (was != null && isoList.Items.Contains(was)) isoList.SelectedItem = was; else if (isoList.Items.Count > 0) isoList.SelectedIndex = 0;
+            showing = false; ShowParts();
+        }
+        void ShowParts()
+        {
+            if (mountPart == null || letters == null || page == null || page.Name != "Mount" || showing) return; showing = true;
+            int k = mountPart.SelectedIndex; mountPart.Items.Clear(); letters.Items.Clear();
+            try { if (mountDrive.Drive != null) mountPart.Items.AddRange(drives.Parts(mountDrive.Drive).ToArray()); } catch (Exception e) { Log.Error("Couldn't list partitions", e); }
+            if (mountPart.Items.Count > 0) mountPart.SelectedIndex = Math.Max(0, Math.Min(k, mountPart.Items.Count - 1));
+            var used = DriveInfo.GetDrives().Select(x => char.ToUpperInvariant(x.Name[0])).ToList(); foreach (char l in "DEFGHIJKLMNOPQRSTUVWXYZ") if (!used.Contains(l)) letters.Items.Add(l + ":"); if (letters.Items.Count > 0) letters.SelectedIndex = 0;
+            showing = false; MountButtons();
+        }
+        void MountButtons()
+        {
+            if (partOpen == null) return; var x = mountPart.SelectedItem as UsbPart; isoOff.Enabled = isoOpen.Enabled = isoList.SelectedItem != null;
+            partOn.Enabled = x != null && letters.Items.Count > 0; partOn.Text = x != null && x.Folder != null ? "Change letter" : "Mount"; partOff.Enabled = partOpen.Enabled = x != null && x.Folder != null;
+        }
 
         void BuildOpen()
         {
@@ -459,6 +562,7 @@ namespace StickTwin
             if (running != null || updating) return;
             if (page != p) Log.Click("Opened page: " + p.Name); page = p; foreach (var x in pages) x.Body.Visible = x == p; NavColours();
             if (p.Name == "History") ShowHistory();
+            if (p.Name == "Mount") ShowMounts();
             if (p.Name == "Auto backup") { ShowAuto(); if (startUp.Enabled) startUp.Checked = Startup.IsOn; }
             Say("", "", Theme.Ink); bar.Value = 0; Sync();
         }
@@ -493,14 +597,14 @@ namespace StickTwin
                 foreach (var d in shown) if (l != cloneTo || cloneFrom.Drive == null || d.Number != cloneFrom.Drive.Number) l.Items.Add(d, was.Any(x => x.SameAs(d)));
                 l.EndUpdate();
             }
-            filling = false; Sync();
+            filling = false; if (page != null && page.Name == "Mount") ShowMounts(); Sync();
         }
 
         void Sync()
         {
             if (page == null || start == null) return;
             bool busy = running != null || updating; string miss = page.Missing();
-            writeFile.Text = imageIn ?? "No file chosen"; saveFile.Text = imageOut ?? "No file chosen"; openLabel.Text = openFile ?? "No file chosen"; autoLabel.Text = autoFolder ?? "No folder chosen"; autoAdd.Enabled = autoDrive.Drive != null && autoFolder != null;
+            writeFile.Text = imageIn ?? "No file chosen"; saveFile.Text = imageOut ?? "No file chosen"; openLabel.Text = openFile ?? "No file chosen"; autoLabel.Text = autoFolder ?? "No folder chosen"; getLabel.Text = getFolder; mountIso.Enabled = !busy; autoAdd.Enabled = autoDrive.Drive != null && autoFolder != null;
             hint.Text = updating ? "Updating StickTwin…" : busy ? "Leave the drives plugged in." : page.Action == null ? "" : miss ?? "Ready.";
             page.Body.Enabled = !busy; update.Enabled = !busy; start.Visible = page.Action != null || running != null;
             start.Enabled = running != null || (!updating && miss == null); start.Text = running != null ? "Cancel" : page.Action;

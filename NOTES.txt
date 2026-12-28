@@ -1,2 +1,2 @@
-Clone to several USBs at once, copy only used space, stretch onto bigger sticks, format and repair, health and speed tests, Windows install USBs, open backups, password-locked backups, automatic backups, dark theme, history and eject.
-Log for Claude: keeps a record of everything StickTwin does, so problems can be found and fixed. Turn it on or off in Settings.
+Get an OS: downloads Linux Mint, Ubuntu, Fedora, Debian and more, checks them and makes a start-up USB. Windows 11 and 10 come from Microsoft's page and are picked up by themselves.
+Mount: open ISO files as drives, and give USBs a drive letter or take it away.

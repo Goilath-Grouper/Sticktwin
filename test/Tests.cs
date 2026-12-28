@@ -14,7 +14,7 @@ static class Tests
         string dir = Path.Combine(Path.GetTempPath(), "sticktwin-test"); Directory.CreateDirectory(dir);
         try
         {
-            Logs(dir); Updates(dir); Basics(dir);
+            Logs(dir); Updates(dir); Basics(dir); Downloads(dir); if (a.Contains("--net")) Sites();
             if (a.Contains("--shots")) Shots(Path.GetFullPath("out/shots"));
             if (a.Contains("--disks")) { Launch(dir, a[0]); Disks(dir); }
         }
@@ -188,6 +188,10 @@ static class Tests
             File.WriteAllBytes(r + "x.bin", data); Ok(File.ReadAllBytes(r + "x.bin").SequenceEqual(data) && ChkDsk(r), "format as " + fs + ": holds files and passes the disk check"); Detach(v); Attach(v); r = p.Folder(p.List().Single()); Ok(r != null && File.Exists(r + "x.bin"), "format as " + fs + ": still there after plugging in again");
         }
         p.SplitOver = 1000000; p.SplitMB = 1; string iso = Path.GetFullPath(@"test\fake-windows.iso"); Ok(p.IsWindowsIso(iso), "Windows ISO recognised");
+        string cd = p.MountIso(iso); Ok(File.Exists(cd + "setup.exe"), "ISO mounts as " + cd); p.UnmountIso(cd); Thread.Sleep(1000); Ok(!Directory.Exists(cd) || !File.Exists(cd + "setup.exe"), "ISO unmounts");
+        var ps = p.Parts(p.List().Single()); Console.WriteLine("  " + ps.Last()); p.SetLetter(ps.Last(), 'R'); Thread.Sleep(500); Ok(File.Exists(@"R:\x.bin"), "USB letter changes"); ps = p.Parts(p.List().Single());
+        using (File.Open(@"R:\x.bin", FileMode.Open, FileAccess.Read, FileShare.None)) Ok((Err(() => p.RemoveLetter(ps.Last())) ?? "").Contains("using"), "a USB in use isn't unmounted");
+        p.RemoveLetter(ps.Last()); Ok(!File.Exists(@"R:\x.bin") && p.Parts(p.List().Single()).Last().Folder == null, "USB unmounts"); p.SetLetter(p.Parts(p.List().Single()).Last(), 'R'); Thread.Sleep(500); Ok(File.Exists(@"R:\x.bin"), "USB mounts again with its files");
         p.MakeWindowsUsb(iso, p.List().Single(), true, null, CancellationToken.None); string w = p.Folder(p.List().Single());
         Ok(new DriveInfo(w).DriveFormat == "FAT32" && File.ReadAllText(w + @"efi\boot\bootx64.efi").Trim() == "efi" && File.Exists(w + @"sources\install.swm") && File.Exists(w + @"sources\install2.swm") && !File.Exists(w + @"sources\install.wim"), "Windows install USB: files copied and the big one split");
         Ok(!DriveInfo.GetDrives().Any(d => d.DriveType == DriveType.CDRom && d.IsReady && d.VolumeLabel == "FAKEWIN"), "Windows install USB: ISO closed again"); Detach(v);
@@ -215,6 +219,28 @@ static class Tests
         for (int i = 0; i < 25; i++) { Log.Start("s" + i); Log.Stop(); Thread.Sleep(3); } Ok(Directory.GetFiles(f).Length == 20, "only the last 20 logs are kept");
         Log.Start("big"); string line = new string('x', 100000); for (int i = 0; i < 120; i++) Log.Info(line); Ok(Directory.GetFiles(f).All(x => new FileInfo(x).Length < 6 << 20) && Log.Bundle("", 60000, 1).Length < 70000, "logs stay a sensible size"); Log.DeleteAll(); Ok(Log.On && Directory.GetFiles(f).Length == 1, "logs can be deleted");
     }
+    static void Downloads(string dir)
+    {
+        string h1 = new string('a', 64), h2 = new string('b', 64);
+        var f = Catalog.FromSums(h1 + " *ubuntu-26.04-desktop-amd64.iso\n" + h2 + " *ubuntu-26.04.1-desktop-amd64.iso\r\n" + h1 + " *ubuntu-26.04.1-live-server-amd64.iso\n", "https://x.org/26.04/SHA256SUMS", @"ubuntu-.*-desktop-amd64\.iso"); Ok(f.Url == "https://x.org/26.04/ubuntu-26.04.1-desktop-amd64.iso" && f.Sha256 == h2, "newest file and its fingerprint are picked");
+        Ok(Catalog.FromSums("# size\nSHA256 (A-10.1-minimal.iso) = " + h1 + "\n", "https://x.org/C", @"A-.*-minimal\.iso").Sha256 == h1, "the other fingerprint style is read"); Ok(Err(() => Catalog.FromSums(h1 + "  ..%2fevil.iso\n", "https://x.org/C", @".*\.iso")) != null, "odd file names are refused");
+        Ok(Catalog.PickNewest("<a href=\"9.3/\"><a href=\"22/\"><a href=\"22.10/\"><a href=\"22.3/\">", @"\d+(?:\.\d+)?", v => true) == "22.10", "newest version number is picked");
+        var body = new byte[3000000]; new Random(4).NextBytes(body); string sha; using (var s = new SHA256CryptoServiceProvider()) sha = BitConverter.ToString(s.ComputeHash(body)).Replace("-", ""); int port = 21000 + new Random().Next(2000), asked = 0; bool whole = false;
+        var web = new HttpListener(); web.Prefixes.Add("http://127.0.0.1:" + port + "/"); web.Start();
+        new Thread(() => { try { while (true) { var c = web.GetContext(); asked++; long from = 0; string r = c.Request.Headers["Range"]; if (r != null) { from = long.Parse(r.Substring(6).Split('-')[0]); c.Response.StatusCode = 206; } int n = (int)(whole ? body.Length - from : Math.Min(1000000, body.Length - from)); c.Response.SendChunked = true; try { c.Response.OutputStream.Write(body, (int)from, n); c.Response.Close(); } catch (Exception) { } } } catch (Exception) { } }) { IsBackground = true }.Start();
+        string to = Path.Combine(dir, "dl"); if (Directory.Exists(to)) Directory.Delete(to, true); var os = new OsFile { Url = "http://127.0.0.1:" + port + "/a.iso", Name = "a.iso", Sha256 = sha };
+        string got = Catalog.Download(os, body.Length, to, null, CancellationToken.None, 10); Ok(File.ReadAllBytes(got).SequenceEqual(body) && asked >= 3, "a download that keeps dropping carries on where it stopped (" + asked + " tries)");
+        asked = 0; Catalog.Download(os, body.Length, to, null, CancellationToken.None, 10); Ok(asked == 0, "a file already here isn't downloaded again");
+        whole = true; os.Sha256 = h1; string why = Err(() => Catalog.Download(os, body.Length, to, null, CancellationToken.None, 10)); Ok((why ?? "").Contains("fingerprint") && Directory.GetFiles(to).Length == 0, "a download that doesn't match is deleted"); web.Close();
+        File.WriteAllText(Path.Combine(to, "old.iso"), "old"); var had = Catalog.IsosIn(to); string fresh = Path.Combine(to, "Win11.iso");
+        new Thread(() => { Thread.Sleep(200); using (var o = new FileStream(fresh, FileMode.Create, FileAccess.Write, FileShare.Read)) for (int i = 0; i < 6; i++) { o.Write(body, 0, 100000); o.Flush(); Thread.Sleep(100); } }) { IsBackground = true }.Start();
+        string seen = Catalog.WaitForIso(to, had, new Progress<Progress>(), CancellationToken.None, 1000, 60); Ok(seen == fresh && new FileInfo(seen).Length == 600000, "a Windows ISO is picked up once the browser has finished it");
+    }
+    /// <summary>Looks each system up on its real site. Only reported: a site being down shouldn't stop an update.</summary>
+    static void Sites()
+    {
+        foreach (var o in Catalog.All.Where(x => x.Find != null)) try { var f = o.Find(); long n = Catalog.SizeOf(f); Console.WriteLine((n > 100 << 20 ? "SITE ok   " : "SITE SIZE? ") + o.Name + ": " + f.Name + ", " + Text.Size(n)); } catch (Exception e) { Console.WriteLine("SITE BAD  " + o.Name + ": " + e.Message + " " + (e.InnerException == null ? "" : e.InnerException.Message)); }
+    }
     static void Basics(string dir)
     {
         foreach (var wraps in new[] { false, true }) foreach (var full in new[] { false, true })
@@ -237,6 +263,7 @@ static class Tests
 
     class NoDrives : IDriveProvider
     {
+        public string MountIso(string f) { return null; } public void UnmountIso(string f) { } public List<UsbPart> Parts(UsbDrive d) { return new List<UsbPart> { new UsbPart { Info = "Partition 1  ·  E:  ·  PHOTOS  ·  exFAT  ·  61.5 GB", Folder = "E:\\" } }; } public void SetLetter(UsbPart p, char l) { } public void RemoveLetter(UsbPart p) { }
         public List<UsbDrive> List() { return new List<UsbDrive>(); } public HashSet<int> DisksOf(string p) { return new HashSet<int>(); } public ISource OpenSource(UsbDrive d, out bool u) { throw new NotSupportedException(); } public ITarget OpenTarget(UsbDrive d) { throw new NotSupportedException(); }
         public void KeepAwake(bool on) { } public string Folder(UsbDrive d) { return null; } public void Format(UsbDrive d, string s, string l) { } public void StretchNtfs(UsbDrive d) { } public bool IsWindowsIso(string i) { return false; } public void MakeWindowsUsb(string i, UsbDrive d, bool v, IProgress<Progress> p, CancellationToken c) { } public string Eject(UsbDrive d) { return null; }
     }

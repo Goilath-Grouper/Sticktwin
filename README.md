@@ -6,6 +6,8 @@ A USB toolbox for Windows 10 and 11.
 - **Back up** a USB to a file, smaller or locked with a password, and **restore** it later
 - **Open a backup** and pull out single files
 - **Write** .img and .iso files, including Windows install USBs
+- **Get an OS**: download Linux Mint, Ubuntu, Fedora, Debian and more straight to a start-up USB
+- **Mount** ISO files and USB drives
 - **Format or repair** a broken or start-up USB
 - **Health test** for bad spots and fake sizes, and a **speed test**
 - **Auto backup** when a chosen USB is plugged in

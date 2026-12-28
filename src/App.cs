@@ -11,6 +11,8 @@ namespace StickTwin
 {
     static class Program
     {
+        internal static string About = "";
+
         [STAThread]
         static void Main(string[] args)
         {
@@ -29,11 +31,21 @@ namespace StickTwin
                 string exe = Application.ExecutablePath;
                 Updater.CleanUp(exe); Install.SyncVersion(exe);
                 try { foreach (var f in Directory.GetFiles(Path.GetTempPath(), "sticktwin-open-*.img")) File.Delete(f); } catch (Exception) { }
-                using (var form = new MainForm(new WindowsDrives(), Settings.Load(exe), tray))
+                var settings = Settings.Load(exe); Log.SetFolder(Log.FolderFor(exe)); About = Log.About(exe, args); if (!settings.NoLog) Log.Start(About);
+                Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+                Application.ThreadException += (s, e) =>
+                {
+                    Log.Error("Unexpected problem in the window", e.Exception);
+                    MessageBox.Show("Something unexpected went wrong:\n\n" + e.Exception.Message + "\n\n" + (Log.On ? "It's in the log. Go to Settings and choose Save log for Claude." : "Turn on the log for Claude in Settings and try again, so there's a record of it."), "StickTwin", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                };
+                AppDomain.CurrentDomain.UnhandledException += (s, e) => Log.Error("StickTwin crashed", e.ExceptionObject as Exception ?? new Exception("unknown"));
+                TaskScheduler.UnobservedTaskException += (s, e) => { Log.Error("Problem in the background", e.Exception); e.SetObserved(); };
+                using (var form = new MainForm(new WindowsDrives(), settings, tray))
                 {
                     var wait = ThreadPool.RegisterWaitForSingleObject(show, (s, t) => { try { form.BeginInvoke((Action)form.Reveal); } catch (InvalidOperationException) { } }, null, -1, false);
                     Application.Run(form); wait.Unregister(null);
                 }
+                Log.Stop();
             }
         }
     }
@@ -54,7 +66,7 @@ namespace StickTwin
         readonly IDriveProvider drives; readonly Settings settings; readonly string exe = Application.ExecutablePath;
         readonly List<Page> pages = new List<Page>(); readonly List<Button> nav = new List<Button>(); Page page;
         readonly List<Picker> pickers = new List<Picker>(); readonly List<CheckedListBox> lists = new List<CheckedListBox>();
-        readonly Label status, detail, hint; readonly Button start; readonly Bar bar; readonly LinkLabel update; readonly NotifyIcon tray;
+        readonly Label status, detail, hint; readonly Button start; readonly Bar bar; readonly LinkLabel update, logLink; readonly NotifyIcon tray;
         readonly System.Windows.Forms.Timer settle = new System.Windows.Forms.Timer { Interval = 900 };
         readonly Updater updater = new Updater(); UpdateInfo available;
         List<UsbDrive> found = new List<UsbDrive>(); HashSet<string> present; readonly Queue<AutoBackup> due = new Queue<AutoBackup>();
@@ -85,9 +97,11 @@ namespace StickTwin
             start = new Btn { Location = new Point(632, 506), Size = new Size(160, 46), Font = new Font(Font.FontFamily, 11f, FontStyle.Bold) };
             start.Click += (s, e) => { if (running != null) AskCancel(); else Begin(); };
             bar = new Bar { Location = new Point(208, 562), Size = new Size(584, 10) };
-            status = new Label { Location = new Point(206, 578), Size = new Size(588, 22), Font = new Font(Font, FontStyle.Bold), AutoEllipsis = true };
+            logLink = new LinkLabel { Text = "Save log for Claude", Location = new Point(644, 578), Size = new Size(150, 22), TextAlign = ContentAlignment.TopRight, LinkBehavior = LinkBehavior.HoverUnderline, Visible = false };
+            logLink.LinkClicked += (s, e) => SaveLog();
+            status = new Label { Location = new Point(206, 578), Size = new Size(434, 22), Font = new Font(Font, FontStyle.Bold), AutoEllipsis = true };
             detail = new Label { Location = new Point(206, 600), Size = new Size(588, 48), Tag = "soft", AutoEllipsis = true };
-            Controls.AddRange(new Control[] { hint, start, bar, status, detail });
+            Controls.AddRange(new Control[] { hint, start, bar, status, logLink, detail });
 
             tray = new NotifyIcon { Text = "StickTwin", Icon = Icon, ContextMenuStrip = new ContextMenuStrip() };
             tray.ContextMenuStrip.Items.Add("Open StickTwin", null, (s, e) => Reveal()); tray.ContextMenuStrip.Items.Add("Exit", null, (s, e) => { exiting = true; Close(); });
@@ -389,15 +403,50 @@ namespace StickTwin
             var p = NewPage("Settings", "Settings", "Changes are saved right away.", null);
             var dark = Check(p, "Dark theme", Theme.Dark); dark.CheckedChanged += (s, e) => { settings.Dark = dark.Checked; settings.Save(); Theme.Dark = dark.Checked; Theme.TitleBar(this); Paint_(); };
             var sound = Check(p, "Play a sound and show a message when a job finishes", !settings.Quiet); sound.CheckedChanged += (s, e) => { settings.Quiet = !sound.Checked; settings.Save(); };
-            p.Y += 14; Head(p, "Eject a USB"); int y = p.Y; ejectDrive = Pick(p, 450);
+            p.Y += 6; Head(p, "Eject a USB"); int y = p.Y; ejectDrive = Pick(p, 450);
             SmallButton(p, "Eject", 468, y, 120, () =>
             {
                 var d = ejectDrive.Drive; if (d == null || running != null) return; Cursor = Cursors.WaitCursor; string why;
+                Log.Click("Pressed: Eject " + d);
                 try { why = drives.Eject(d); } catch (CloneException x) { why = x.Message; } finally { Cursor = Cursors.Default; }
                 Say(why == null ? "You can unplug " + d.Name + " now" : "Couldn't eject it", why ?? "", why == null ? Theme.Good : Theme.Danger);
             });
+            p.Y += 14; Head(p, "Log for Claude");
+            var log = Check(p, "Keep a log of everything StickTwin does", !settings.NoLog);
+            Add(p, new Label { Tag = "soft", Text = "If something fails, save the log and send it to Claude in your chat. It stays on this PC until you do. It lists your drives and file names, but never passwords." }, 44);
+            y = p.Y; SmallButton(p, "Save log for Claude", L, y, 160, SaveLog); SmallButton(p, "Copy last log", 172, y, 120, CopyLog);
+            SmallButton(p, "Open folder", 300, y, 120, () => { try { Directory.CreateDirectory(Log.Folder); System.Diagnostics.Process.Start("explorer.exe", "\"" + Log.Folder + "\""); } catch (Exception e) { Tell("The folder couldn't be opened: " + e.Message); } });
+            SmallButton(p, "Delete logs", 468, y, 120, () => { if (!Yes("Delete all of StickTwin's logs?", "Delete logs?")) return; Log.DeleteAll(); Say("Logs deleted", "", Theme.Ink); });
+            log.Click += (s, e) =>
+            {
+                if (log.Checked && !Log.Start(Program.About)) { log.Checked = false; Tell("The log couldn't be saved in this folder: " + Log.Folder); }
+                if (!log.Checked) { Log.Click("Log turned off"); Log.Stop(); }
+                settings.NoLog = !log.Checked; settings.Save(); Say(log.Checked ? "Log is on" : "Log is off", log.Checked ? "" : "Logs already saved are still there until you delete them.", Theme.Ink);
+            };
         }
         Picker ejectDrive;
+
+        string LogExtra()
+        {
+            var b = new System.Text.StringBuilder(Program.About + "\nLog is " + (Log.On ? "on" : "OFF, so the newest problem may be missing") + "\n\nHistory, newest first:");
+            foreach (var h in settings.History.Take(20)) b.Append("\n  " + h.When.ToString("yyyy-MM-dd HH:mm") + "  " + (h.Ok ? "ok    " : "FAILED") + "  " + h.What + ": " + h.Detail);
+            foreach (var a in settings.Auto) b.Append("\nAuto backup: " + a.Name + " to " + a.Folder + ", keeps " + a.Keep + ", last " + a.Last.ToString("yyyy-MM-dd HH:mm"));
+            return b.ToString();
+        }
+        void SaveLog()
+        {
+            using (var d = new SaveFileDialog { Title = "Save the log", FileName = "StickTwin log for Claude.txt", Filter = "Text file|*.txt", InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory) })
+            {
+                if (d.ShowDialog(this) != DialogResult.OK) return;
+                try { File.WriteAllText(d.FileName, Log.Bundle(LogExtra(), 1500000), new System.Text.UTF8Encoding(true)); Say("Log saved", "Attach “" + Path.GetFileName(d.FileName) + "” to your chat with Claude and say what went wrong.", Theme.Good); }
+                catch (Exception e) { Tell("The log couldn't be saved: " + e.Message); }
+            }
+        }
+        void CopyLog()
+        {
+            try { Clipboard.SetText(Log.Bundle(LogExtra(), 60000, 1)); Say("Log copied", "Paste it into your chat with Claude and say what went wrong.", Theme.Good); }
+            catch (Exception e) { Tell("The log couldn't be copied: " + e.Message); }
+        }
 
         // ---------------------------------------------------------------- state
         void Paint_() { Theme.Apply(this); foreach (var b in pages.SelectMany(p => p.Body.Controls.OfType<Label>()).Where(x => x.Tag as string == "danger")) b.ForeColor = Theme.Danger; if (page != null) { NavColours(); ShowHistory(); Sync(); } }
@@ -408,7 +457,7 @@ namespace StickTwin
         void ShowPage(Page p)
         {
             if (running != null || updating) return;
-            page = p; foreach (var x in pages) x.Body.Visible = x == p; NavColours();
+            if (page != p) Log.Click("Opened page: " + p.Name); page = p; foreach (var x in pages) x.Body.Visible = x == p; NavColours();
             if (p.Name == "History") ShowHistory();
             if (p.Name == "Auto backup") { ShowAuto(); if (startUp.Enabled) startUp.Checked = Startup.IsOn; }
             Say("", "", Theme.Ink); bar.Value = 0; Sync();
@@ -418,10 +467,10 @@ namespace StickTwin
         {
             bool first = present == null;
             try { found = drives.List(); }
-            catch (Exception e) { found = new List<UsbDrive>(); Say("Couldn't list drives", e.Message, Theme.Danger); return; }
+            catch (Exception e) { found = new List<UsbDrive>(); Log.Error("Couldn't list drives", e); Say("Couldn't list drives", e.Message, Theme.Danger); return; }
             Fill();
             var now = new HashSet<string>(found.Select(d => d.Key));
-            foreach (var a in settings.Auto) if (now.Contains(a.Key) && (first || !present.Contains(a.Key)) && AutoRules.Due(a, first, DateTime.Now) && !due.Contains(a)) due.Enqueue(a);
+            foreach (var a in settings.Auto) if (now.Contains(a.Key) && (first || !present.Contains(a.Key)) && AutoRules.Due(a, first, DateTime.Now) && !due.Contains(a)) { due.Enqueue(a); Log.Info("Auto backup due for " + a.Name); }
             present = now; NextAuto();
         }
 
@@ -457,9 +506,9 @@ namespace StickTwin
             start.Enabled = running != null || (!updating && miss == null); start.Text = running != null ? "Cancel" : page.Action;
             bool solid = !busy && miss == null; start.BackColor = solid ? Theme.Accent : Theme.Card; start.ForeColor = solid ? Color.White : Theme.Ink; start.FlatAppearance.BorderColor = solid ? Theme.Accent : Theme.Line;
         }
-        void Say(string s, string d, Color c) { status.Text = s; status.ForeColor = c; detail.Text = d; }
-        void Tell(string s) { MessageBox.Show(this, s, "StickTwin", MessageBoxButtons.OK, MessageBoxIcon.Information); }
-        bool Yes(string s, string title) { return MessageBox.Show(this, s, title, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes; }
+        void Say(string s, string d, Color c) { logLink.Visible = false; status.Text = s; status.ForeColor = c; detail.Text = d; }
+        void Tell(string s) { Log.Info("Told: " + s); MessageBox.Show(this, s, "StickTwin", MessageBoxButtons.OK, MessageBoxIcon.Information); }
+        bool Yes(string s, string title) { bool y = MessageBox.Show(this, s, title, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes; Log.Click("Asked: " + title + " -> " + (y ? "yes" : "no")); return y; }
         bool OnSameDrive(string file, IEnumerable<UsbDrive> d)
         {
             var on = drives.DisksOf(Path.GetDirectoryName(Path.GetFullPath(file))); if (!d.Any(x => on.Contains(x.Number))) return false;
@@ -492,9 +541,9 @@ namespace StickTwin
 
         async void Begin()
         {
-            if (page.Action == null || page.Missing() != null) return;
+            if (page.Action == null || page.Missing() != null) return; Log.Click("Pressed: " + page.Action + " on " + page.Name);
             Func<IProgress<Progress>, CancellationToken, Outcome> work;
-            try { work = page.Prepare(); } catch (Exception e) { Say("Couldn't start", e.Message, Theme.Danger); return; }
+            try { work = page.Prepare(); } catch (Exception e) { Log.Error("Couldn't start", e); Say("Couldn't start", e.Message, Theme.Danger); logLink.Visible = Log.On; return; }
             if (work != null) await RunJob(page.Name, work);
         }
 
@@ -502,15 +551,18 @@ namespace StickTwin
         {
             running = new CancellationTokenSource(); var token = running.Token; Sync(); Say("Getting ready…", "", Theme.Ink); bar.Value = 0;
             if (!Visible) tray.ShowBalloonTip(3000, "StickTwin", what + " is starting", ToolTipIcon.Info);
-            var progress = new Progress<Progress>(ShowProgress); drives.KeepAwake(true); Outcome o; bool stopped = false;
+            var progress = new LoggedProgress(new Progress<Progress>(ShowProgress)); drives.KeepAwake(true); Outcome o; bool stopped = false;
+            var began = DateTime.Now; Log.Info("----- " + what + " started -----");
             try { o = await Task.Run(() => work(progress, token)); }
             catch (OperationCanceledException) { stopped = true; o = new Outcome { Ok = false, Head = "Cancelled", More = page.Name == "Back up" || what == "Auto backup" || what == "Speed test" || what == "Open a backup" ? "Nothing on the USB changed." : "A USB being erased may be blank or incomplete. Use Format to fix it, or start again." }; }
-            catch (Exception e) { o = new Outcome { Ok = false, Head = "It didn't work", More = e.Message }; }
+            catch (Exception e) { Log.Error(what + " failed", e); o = new Outcome { Ok = false, Head = "It didn't work", More = e.Message }; }
+            Log.Info("----- " + what + " " + (stopped ? "cancelled" : o.Ok ? "finished" : "FAILED") + " after " + (int)(DateTime.Now - began).TotalSeconds + " s -----\n" + o.Head + "\n" + o.More);
+            if (!o.Ok && !stopped) await Task.Run(() => Log.WindowsEvents(began));
             drives.KeepAwake(false); running.Dispose(); running = null;
             if (IsDisposed) return;
             if (!o.Quiet) settings.Note(what, o.Head + (o.More == "" ? "" : " " + o.More.Replace("\n", " ")), o.Ok);
             if (closeWhenDone) { exiting = true; Close(); return; }
-            settle.Stop(); settle.Start(); Sync(); bar.Value = o.Ok && !o.Quiet ? 1 : 0; Say(o.Head, o.More, o.Ok ? Theme.Good : stopped ? Theme.Ink : Theme.Danger);
+            settle.Stop(); settle.Start(); Sync(); bar.Value = o.Ok && !o.Quiet ? 1 : 0; Say(o.Head, o.More, o.Ok ? Theme.Good : stopped ? Theme.Ink : Theme.Danger); logLink.Visible = !o.Ok && !stopped && Log.On;
             if (!settings.Quiet && !o.Quiet && !stopped)
             {
                 (o.Ok ? System.Media.SystemSounds.Asterisk : System.Media.SystemSounds.Hand).Play();
@@ -563,7 +615,7 @@ namespace StickTwin
                 available = await Task.Run(() => updater.Check()); if (IsDisposed) return; ShowUpdateLink();
                 head = available == null ? "You have the newest version." : "Version " + available.version + " is ready"; if (available != null) more = "Click “Update to " + available.version + "” at the bottom left to install it.";
             }
-            catch (Exception e) { head = "Couldn't check for updates"; more = e.Message; available = null; if (!asked) return; }
+            catch (Exception e) { Log.Error("Couldn't check for updates", e); head = "Couldn't check for updates"; more = e.Message; available = null; if (!asked) return; }
             if (IsDisposed || running != null || updating) return;
             if (asked || (available != null && status.Text == "")) Say(head, more, Theme.Ink);
         }
@@ -572,13 +624,13 @@ namespace StickTwin
             if (running != null || updating) return;
             string notes = string.IsNullOrEmpty(available.notes) ? "" : "What's new: " + available.notes + "\n\n";
             if (MessageBox.Show(this, notes + "StickTwin will close and reopen as version " + available.version + ".", "Install the update?", MessageBoxButtons.OKCancel) != DialogResult.OK) return;
-            string fresh = exe + ".new"; updating = true; Sync(); var progress = new Progress<Progress>(ShowProgress);
+            Log.Click("Installing update " + available.version); string fresh = exe + ".new"; updating = true; Sync(); var progress = new Progress<Progress>(ShowProgress);
             try
             {
                 await Task.Run(() => updater.Download(available, fresh, progress)); if (IsDisposed) return;
                 Updater.Swap(exe, fresh); System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe, "--updated") { UseShellExecute = false }); Close();
             }
-            catch (Exception e) { if (IsDisposed) return; updating = false; Sync(); bar.Value = 0; Say("The update didn't install", e.Message, Theme.Danger); }
+            catch (Exception e) { Log.Error("The update didn't install", e); if (IsDisposed) return; updating = false; Sync(); bar.Value = 0; Say("The update didn't install", e.Message, Theme.Danger); }
         }
 
         // ---------------------------------------------------------------- for the tests

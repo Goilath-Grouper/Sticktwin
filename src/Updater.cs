@@ -58,7 +58,7 @@ namespace StickTwin
             catch (SerializationException e) { throw new CloneException("The update information couldn't be read.", e); }
             if (u == null || !Regex.IsMatch(u.version ?? "", @"^\d{1,5}\.\d{1,5}\.\d{1,5}$") || !Regex.IsMatch(u.sha256 ?? "", "^[0-9a-fA-F]{64}$") || u.size <= 0 || u.size > 200000000)
                 throw new CloneException("The update information couldn't be read.");
-            return new Version(u.version) > new Version(Current) ? u : null;
+            Log.Info("Update check: newest is " + u.version + ", this is " + Current); return new Version(u.version) > new Version(Current) ? u : null;
         }
 
         /// <summary>Downloads the new app and only keeps it if it is exactly the file that was published.</summary>

@@ -24,7 +24,7 @@ namespace StickTwin
     [DataContract]
     public class Settings
     {
-        [DataMember] public bool? Dark; [DataMember] public bool Quiet; [DataMember] public bool ToldTray;
+        [DataMember] public bool? Dark; [DataMember] public bool Quiet; [DataMember] public bool ToldTray; [DataMember] public bool NoLog;
         [DataMember] public List<HistoryItem> History = new List<HistoryItem>();
         [DataMember] public List<AutoBackup> Auto = new List<AutoBackup>();
         string file;
@@ -53,7 +53,7 @@ namespace StickTwin
                 using (var w = File.Create(t)) new DataContractJsonSerializer(typeof(Settings)).WriteObject(w, this);
                 if (File.Exists(file)) File.Delete(file); File.Move(t, file);
             }
-            catch (Exception) { }       // a read-only stick shouldn't stop the app from working
+            catch (Exception e) { Log.Error("Settings couldn't be saved", e); }       // a read-only stick shouldn't stop the app from working
         }
         public void Note(string what, string detail, bool ok)
         {
@@ -96,7 +96,7 @@ namespace StickTwin
         static int Tool(string args)
         {
             using (var p = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "schtasks.exe"), args) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true }))
-            { p.StandardOutput.ReadToEndAsync(); p.StandardError.ReadToEndAsync(); p.WaitForExit(); return p.ExitCode; }
+            { var o = p.StandardOutput.ReadToEndAsync(); var x = p.StandardError.ReadToEndAsync(); p.WaitForExit(); Log.Info("schtasks " + args.Split(' ')[0] + " -> code " + p.ExitCode + (p.ExitCode == 0 ? "" : "\n" + Log.Cut(o.Result + x.Result, 800))); return p.ExitCode; }
         }
         /// <summary>Only for copies in Program Files: anywhere else, other programs could swap the app and gain those rights.</summary>
         public static bool Allowed(string exe)

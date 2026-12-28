@@ -19,7 +19,9 @@ namespace StickTwin
     {
         public static CloneResult Run(IDriveProvider p, JobSpec j, IProgress<Progress> progress, CancellationToken cancel)
         {
-            bool inUse = false; CloneResult r;
+            bool inUse = false; CloneResult r; var q = j.Options;
+            Log.Info("Job: " + j.Mode + "\n  from: " + (j.From == null ? j.File : "disk " + j.From.Number + " " + j.From) + "\n  to: " + (j.Mode == Mode.Save ? j.File : string.Join("; ", j.To.Select(d => "disk " + d.Number + " " + d).ToArray()))
+                + "\n  used space only: " + q.UsedOnly + ", stretch: " + q.Grow + ", check: " + q.Verify + ", smaller file: " + j.Compress + ", locked: " + (j.Password != null));
             if (j.Mode == Mode.Save)
             {
                 if (!j.Compress && j.Password == null && !j.Options.UsedOnly) CheckRoom(j.File, j.From.Size);
@@ -58,7 +60,7 @@ namespace StickTwin
                             if (d.SectorSize != from.SectorSize) throw new CloneException("It uses a different sector size, so a direct copy wouldn't work. Nothing was erased on it.");
                             x.Target = p.OpenTarget(d);
                         }
-                        catch (CloneException e) { x.Result.Error = e.Message; }
+                        catch (CloneException e) { x.Result.Error = e.Message; Log.Error("Couldn't open the target " + d, e); }
                     }
                     r = Cloner.Run(from, info, dests, j.Options, progress, cancel); r.InUse = inUse;
                 }
@@ -69,7 +71,7 @@ namespace StickTwin
                 var x = dests[i];
                 if (x.Result.Error != null || !x.Result.Grown || x.Plan.Grow.Kind != "NTFS") continue;
                 try { p.StretchNtfs(j.To[i]); }
-                catch (Exception) { x.Result.Grown = false; x.Result.GrowNote = "Windows couldn't stretch it yet. The copy itself is fine."; }
+                catch (Exception e) { Log.Error("Stretching NTFS failed", e); x.Result.Grown = false; x.Result.GrowNote = "Windows couldn't stretch it yet. The copy itself is fine."; }
             }
             return r;
         }

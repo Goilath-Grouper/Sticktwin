@@ -10,5 +10,8 @@ The USB you copy TO is completely erased.
 
 New versions show up at the bottom of the window. Click the link to install one.
 
+If something fails, open Settings and choose Save log for Claude, then send
+that file in your chat. The log stays on your PC until you do.
+
 If you used the portable copy, delete this folder to remove it.
 If you installed it, remove it in Windows Settings, under Apps.

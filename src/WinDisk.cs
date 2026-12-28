@@ -132,7 +132,7 @@ namespace StickTwin
     /// <summary>Raw, unbuffered access to a disk, using page-aligned memory as Windows requires.</summary>
     public sealed class RawDisk : ISource, ITarget
     {
-        public long MaxBad = 2000;
+        public long MaxBad = 2000; readonly string name;
         readonly SafeFileHandle h; IntPtr mem; readonly List<SafeFileHandle> locks; readonly bool forWrite, borrowed;
         public long Length { get; private set; }
         public int SectorSize { get; private set; }
@@ -150,11 +150,12 @@ namespace StickTwin
                 CloseLocks();
                 throw Explain(e, write);
             }
-            Alloc();
+            Log.Info("Opened " + path + (write ? " for writing" : " for reading") + ", " + length + " bytes, sector " + sector + ", " + (locks == null ? 0 : locks.Count) + " volume(s) locked");
+            name = path; Alloc();
         }
         RawDisk(RawDisk shared, long length)
         {
-            h = shared.h; borrowed = true; Length = length; SectorSize = shared.SectorSize; Alloc();
+            h = shared.h; borrowed = true; name = shared.name; Length = length; SectorSize = shared.SectorSize; Alloc();
         }
         void Alloc()
         {
@@ -181,6 +182,7 @@ namespace StickTwin
             if (n > buf.Length) throw new ArgumentException("count");
             int e = TryRead(offset, 0, n, buf);
             if (e == 0) return;
+            Log.Warn("Read error " + e + " on " + name + " at byte " + offset + " (" + n + " bytes)");
             if (!IsBadSpot(e)) throw Explain(e, false);
             // Something in here can't be read. Narrow it down so only the damaged sectors are lost.
             const int step = 65536;
@@ -197,6 +199,7 @@ namespace StickTwin
                     if (e == 0) continue;
                     if (!IsBadSpot(e)) throw Explain(e, false);
                     Array.Clear(buf, s, SectorSize);
+                    if (BadSectors < 100) Log.Warn("Unreadable sector at byte " + (offset + s) + ", error " + e);
                     if (++BadSectors > MaxBad)
                         throw new CloneException("This USB has too many damaged spots to copy reliably. It's probably failing.");
                 }
@@ -210,7 +213,7 @@ namespace StickTwin
                 int c = Math.Min(Cloner.Chunk, count - at), put;
                 int e = Seek(offset + at); if (e != 0) throw Explain(e, true);
                 Marshal.Copy(buf, from + at, mem, c);
-                if (!Native.WriteFile(h, mem, c, out put, IntPtr.Zero)) throw Explain(Marshal.GetLastWin32Error(), true);
+                if (!Native.WriteFile(h, mem, c, out put, IntPtr.Zero)) { int x = Marshal.GetLastWin32Error(); Log.Warn("Write error " + x + " on " + name + " at byte " + (offset + at) + " (" + c + " bytes)"); throw Explain(x, true); }
                 if (put != c) throw new CloneException("The target USB stopped accepting data. It may be full, faulty or unplugged.");
                 at += c;
             }
@@ -231,12 +234,13 @@ namespace StickTwin
             if (borrowed) return;
             if (forWrite && !h.IsInvalid && !h.IsClosed) Native.Ioctl(h, 0x70140);  // re-read the partition table
             CloseLocks();
-            h.Dispose();
+            h.Dispose(); Log.Info("Closed " + name);
         }
 
         public static CloneException Explain(int e, bool writing)
         {
             string which = writing ? "target" : "source", why;
+            Log.Warn("Windows error " + e + " (" + new Win32Exception(e).Message + ") on the " + which);
             switch (e)
             {
                 case 5: why = writing ? "Windows refused access to the target USB. Close anything using it and check that it isn't write-protected."
@@ -312,17 +316,20 @@ namespace StickTwin
             return Encoding.ASCII.GetString(b, o, e - o).Trim();
         }
 
+        [ThreadStatic] static StringBuilder seenHere; static StringBuilder seen { get { return seenHere ?? (seenHere = new StringBuilder()); } }
+        string lastSeen;
+
         UsbDrive Query(int n)
         {
             using (var h = Native.Open(@"\\.\PhysicalDrive" + n, 0, 0))
             {
-                if (h.IsInvalid) return null;
+                if (h.IsInvalid) { int e = Marshal.GetLastWin32Error(); if (e != 2) seen.Append("\n  disk " + n + ": can't be opened, error " + e); return null; }
                 var d = new byte[1024];
-                if (!Native.Ioctl(h, 0x2D1400, d, new byte[12])) return null;
+                if (!Native.Ioctl(h, 0x2D1400, d, new byte[12])) { seen.Append("\n  disk " + n + ": no details, error " + Marshal.GetLastWin32Error()); return null; }
                 int bus = BitConverter.ToInt32(d, 28);
-                if (Array.IndexOf(buses, bus) < 0) return null;
+                if (Array.IndexOf(buses, bus) < 0) { seen.Append("\n  disk " + n + ": " + (Str(d, 12) + " " + Str(d, 16)).Trim() + ", not USB (connection type " + bus + "), left out"); return null; }
                 var g = new byte[256];
-                if (!Native.Ioctl(h, 0x700A0, g)) return null;     // card reader with no card in it
+                if (!Native.Ioctl(h, 0x700A0, g)) { seen.Append("\n  disk " + n + ": " + Str(d, 16) + " has no size, error " + Marshal.GetLastWin32Error() + " (empty card reader?)"); return null; }     // card reader with no card in it
                 var u = new UsbDrive
                 {
                     Number = n, Removable = d[10] != 0,
@@ -330,6 +337,7 @@ namespace StickTwin
                     Name = (Str(d, 12) + " " + Str(d, 16)).Trim(), Serial = Str(d, 24)
                 };
                 if (u.Name == "") u.Name = bus == 12 ? "SD card" : "USB drive";
+                if (u.SectorSize != 512 && u.SectorSize != 4096) seen.Append("\n  disk " + n + ": " + u.Name + " has unsupported sectors of " + u.SectorSize);
                 return u.Size > 0 && (u.SectorSize == 512 || u.SectorSize == 4096) ? u : null;
             }
         }
@@ -339,7 +347,7 @@ namespace StickTwin
             var sys = DisksOf(Environment.SystemDirectory);
             if (sys.Count == 0) throw new CloneException("StickTwin couldn't tell which disk Windows is on, so it won't list any drives.");
             var vols = Volumes();
-            var list = new List<UsbDrive>();
+            var list = new List<UsbDrive>(); seen.Length = 0;
             for (int n = 0; n < 64; n++)
             {
                 if (sys.Contains(n)) continue;                     // never offer the disk Windows runs from
@@ -348,8 +356,18 @@ namespace StickTwin
                 u.Letters = string.Join(" ", vols.Where(v => v.Disks.Contains(n)).SelectMany(v => v.Mounts)
                     .Where(m => m.Length == 3).Select(m => m.Substring(0, 2)).OrderBy(m => m).ToArray());
                 list.Add(u);
+                seen.Append("\n  disk " + n + ": " + u.Name + ", " + u.Size + " bytes, sector " + u.SectorSize + ", " + (u.Letters == "" ? "no letter" : u.Letters) + ", " + (u.Removable ? "stick" : "external drive"));
+                foreach (var v in vols.Where(v => v.Disks.Contains(n))) seen.Append(Describe(v));
             }
+            string now = "Drives (Windows is on disk " + string.Join(", ", sys.Select(x => x.ToString()).ToArray()) + "):" + (seen.Length == 0 ? " none found" : seen.ToString()); seen.Length = 0;
+            if (now != lastSeen) { lastSeen = now; Log.Info(now); }
             return list;
+        }
+
+        static string Describe(Vol v)
+        {
+            if (v.Mounts.Count == 0) return "\n      partition with no letter";
+            try { var i = new DriveInfo(v.Mounts[0]); return "\n      " + v.Mounts[0] + " " + (i.IsReady ? i.DriveFormat + ", " + i.TotalSize + " bytes, " + i.TotalFreeSpace + " free" : "not readable by Windows"); } catch (Exception e) { return "\n      " + v.Mounts[0] + " " + e.Message; }
         }
 
         void Recheck(UsbDrive d)
@@ -361,13 +379,15 @@ namespace StickTwin
         static SafeFileHandle Lock(string vol, bool write, int tries)
         {
             var h = Native.Open(vol.TrimEnd('\\'), Native.GENERIC_READ | (write ? Native.GENERIC_WRITE : 0), 0);
-            if (h.IsInvalid) { h.Dispose(); return null; }
+            if (h.IsInvalid) { Log.Warn("A volume couldn't be opened for locking, error " + Marshal.GetLastWin32Error()); h.Dispose(); return null; }
+            int err = 0;
             for (int i = 0; i < tries; i++)
             {
                 if (Native.Ioctl(h, 0x90018)) return h;
+                err = Marshal.GetLastWin32Error();
                 Thread.Sleep(250);
             }
-            h.Dispose();
+            Log.Warn("A volume couldn't be locked after " + tries + " tries, error " + err); h.Dispose();
             return null;
         }
 
@@ -414,6 +434,7 @@ namespace StickTwin
         {
             var i = new System.Diagnostics.ProcessStartInfo(exe, args) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
             if (env != null) foreach (var e in env) i.EnvironmentVariables[e.Key] = e.Value;
+            Log.Info("Running " + Path.GetFileName(exe) + " " + args + (env == null ? "" : "\nfor " + string.Join(", ", env.Values.ToArray())));
             using (var p = System.Diagnostics.Process.Start(i))
             {
                 var o = p.StandardOutput.ReadToEndAsync(); var x = p.StandardError.ReadToEndAsync();
@@ -422,7 +443,7 @@ namespace StickTwin
                     if (tick != null) tick();
                     if (cancel.IsCancellationRequested) { try { p.Kill(); } catch (InvalidOperationException) { } p.WaitForExit(); cancel.ThrowIfCancellationRequested(); }
                 }
-                output = o.Result + x.Result; return p.ExitCode;
+                output = o.Result + x.Result; Log.Info("Finished with code " + p.ExitCode + (output.Trim() == "" ? "" : ":\n" + Log.Cut(output, 4000))); return p.ExitCode;
             }
         }
         static void DiskPart(params string[] lines)
@@ -430,7 +451,7 @@ namespace StickTwin
             string file = Path.Combine(Path.GetTempPath(), "sticktwin-" + Guid.NewGuid().ToString("N") + ".txt"), o;
             try
             {
-                File.WriteAllLines(file, lines, Encoding.ASCII);
+                File.WriteAllLines(file, lines, Encoding.ASCII); Log.Info("diskpart script: " + string.Join(" | ", lines));
                 using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read))      // nobody can change it while it runs
                 {
                     var now = File.ReadAllLines(file); if (!now.SequenceEqual(lines)) throw new CloneException("The drive couldn't be prepared.");
@@ -475,12 +496,12 @@ namespace StickTwin
                 }
                 Thread.Sleep(400);
             }
-            return null;
+            Log.Warn("Windows never opened disk " + d.Number + ": " + Pieces(d).Count + " volume(s) seen"); return null;
         }
 
         public void Format(UsbDrive d, string system, string label)
         {
-            label = Fat32Maker.Label(label); bool huge = d.Size > 0xFFFFFFFFL * d.SectorSize;
+            Log.Info("Formatting disk " + d.Number + " as " + system); label = Fat32Maker.Label(label); bool huge = d.Size > 0xFFFFFFFFL * d.SectorSize;
             if (huge && system == "FAT32") throw new CloneException("This drive is too big for FAT32. Pick exFAT or NTFS.");
             using (var t = OpenTarget(d))
             {
@@ -545,7 +566,7 @@ namespace StickTwin
                 string wim = i.Root + @"sources\install.wim";
                 Func<FileInfo, bool> split = f => f.Length > SplitOver && f.FullName.Equals(wim, StringComparison.OrdinalIgnoreCase);
                 if (files.Any(f => f.Length > SplitOver && !split(f))) throw new CloneException("This ISO has a file too big for a start-up USB. Nothing was erased.");
-                long total = files.Sum(f => f.Length);
+                long total = files.Sum(f => f.Length); Log.Info("Windows ISO: " + files.Count + " files, " + total + " bytes. Biggest: " + string.Join(", ", files.OrderByDescending(f => f.Length).Take(3).Select(f => f.Name + " " + f.Length).ToArray()));
                 if (total + (total >> 5) + (64L << 20) > d.Size) throw new CloneException("The target USB is too small. This needs about " + Text.Size(total + (total >> 4)) + ". Nothing was erased.");
                 if (d.Size > 0xFFFFFFFFL * d.SectorSize) throw new CloneException("Pick a USB smaller than 2 TB for this. Nothing was erased.");
                 cancel.ThrowIfCancellationRequested();
@@ -624,11 +645,12 @@ namespace StickTwin
         public string Eject(UsbDrive d)
         {
             Recheck(d);
-            uint node = DeviceNode(d.Number), up; if (node == 0 || Native.CM_Get_Parent(out up, node, 0) != 0) return "Windows couldn't find the drive to eject it.";
+            uint node = DeviceNode(d.Number), up; Log.Info("Ejecting disk " + d.Number + ", node " + node); if (node == 0 || Native.CM_Get_Parent(out up, node, 0) != 0) return "Windows couldn't find the drive to eject it.";
             for (int i = 0; i < 6; i++)
             {
                 int veto; var name = new StringBuilder(260);
-                if (Native.CM_Request_Device_EjectW(up, out veto, name, 260, 0) == 0 && veto == 0) return null;
+                int cr = Native.CM_Request_Device_EjectW(up, out veto, name, 260, 0); if (cr == 0 && veto == 0) return null;
+                Log.Warn("Eject refused: code " + cr + ", reason " + veto);
                 Thread.Sleep(500);
             }
             return "Something is still using it. Close any open files or folders on it and try again.";

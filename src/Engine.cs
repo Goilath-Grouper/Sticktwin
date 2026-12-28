@@ -559,7 +559,7 @@ namespace StickTwin
             var clock = Stopwatch.StartNew();
             foreach (var d in dests.Where(x => x.Result.Error == null))
                 try { d.Plan = MakePlan(info, src.Length, src.SectorSize, d.Target, opt, d.Result); d.Sha = new SHA256CryptoServiceProvider(); }
-                catch (CloneException e) { d.Result.Error = e.Message; }
+                catch (CloneException e) { d.Result.Error = e.Message; Log.Warn("Can't use this target: " + d.Result.Name + ": " + e.Message); }
             Func<List<Dest>> live = () => dests.Where(x => x.Result.Error == null).ToList();
             StopIfNoneLeft(dests);
 
@@ -567,7 +567,10 @@ namespace StickTwin
             int chunks = (int)((len + Chunk - 1) / Chunk);
             foreach (var d in live()) d.Hashes = new byte[(int)((d.Plan.CopyLength + Chunk - 1) / Chunk)][];
             var map = info.Map ?? UsedMap.Everything(src.Length);
-            long work = map.Bytes(0, len);
+            long work = map.Bytes(0, len); var y = info.Layout;
+            Log.Info("Source: " + src.Length + " bytes, sector " + src.SectorSize + ", layout " + y.Kind + (y.HasBootCode ? ", has boot code" : "") + ", ends at " + y.UsedEnd + string.Concat(y.Parts.Select(p => "\n  partition " + (p.Slot + 1) + ": starts " + p.Start + ", length " + p.Length + (p.Extended ? ", extended" : "")).ToArray())
+                + "\nCopying " + work + " of " + len + " bytes" + (info.Map == null ? " (everything)" : " (used space only)") + ", check afterwards: " + opt.Verify);
+            foreach (var d in live()) Log.Info("Target: " + (d.Result.Name == "" ? d.Target.GetType().Name : d.Result.Name) + ", " + d.Plan.CopyLength + " bytes, move table: " + d.Plan.FixGpt + ", stretch: " + (d.Plan.Grow == null ? "no" + (d.Result.GrowNote == null ? "" : " (" + d.Result.GrowNote + ")") : d.Plan.Grow.Kind + " to " + d.Plan.Grow.NewEnd + ", files moved by " + d.Plan.Grow.ShiftBy));
 
             cancel.ThrowIfCancellationRequested();
             Each(live(), d =>
@@ -741,7 +744,7 @@ namespace StickTwin
             {
                 try { work(d); }
                 catch (OperationCanceledException) { }        // the caller checks the token
-                catch (Exception e) { d.Result.Error = e.Message; }
+                catch (Exception e) { d.Result.Error = e.Message; Log.Error("This target failed: " + d.Result.Name, e); }
             };
             if (list.Count == 1) safe(list[0]);
             else Task.WaitAll(list.Select(d => Task.Factory.StartNew(() => safe(d), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray());

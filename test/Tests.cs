@@ -14,7 +14,7 @@ static class Tests
         string dir = Path.Combine(Path.GetTempPath(), "sticktwin-test"); Directory.CreateDirectory(dir);
         try
         {
-            Updates(dir); Basics(dir);
+            Logs(dir); Updates(dir); Basics(dir);
             if (a.Contains("--shots")) Shots(Path.GetFullPath("out/shots"));
             if (a.Contains("--disks")) { Launch(dir, a[0]); Disks(dir); }
         }
@@ -141,6 +141,9 @@ static class Tests
             Ok(r.Dests[0].Error == null && r.Dests[0].Grown, k + ": locked backup restored and stretched " + r.Dests[0].GrowNote); Check(c, k + ": from a locked backup", 380); Detach(c);
         }
         Tools(p, dir, b);
+        string log = string.Concat(Directory.GetFiles(Log.Folder).OrderBy(x => x).Select(x => { using (var r = new StreamReader(new FileStream(x, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))) return r.ReadToEnd(); }).ToArray());
+        Ok(!log.Contains("pässword") && log.Contains("couldn't be locked") && log.Contains("Running diskpart.exe") && log.Contains("Running dism.exe") && log.Contains("Job: Clone") && log.Contains("layout GPT") && log.Contains("Opened \\\\.\\PhysicalDrive"), "log covers jobs, tools and lock problems, and never passwords (" + log.Length + " characters)");
+        var began = DateTime.Now.AddHours(-1); Log.WindowsEvents(began); string end = Log.Bundle("", 20000, 1); Ok(end.Contains("disk and USB events") || end.Contains("no disk or USB events"), "log includes Windows' own disk events"); Console.WriteLine(end.Substring(Math.Max(0, end.Length - 1500)));
     }
 
     static void Browse(string img, string dir, string k)
@@ -201,6 +204,17 @@ static class Tests
         public void Read(long o, byte[] b, int n) { for (int i = 0; i < n; i += 512) { long x = o + i; if (x >= real.Length) { if (!wraps) { Array.Clear(b, i, 512); continue; } x %= real.Length; } Array.Copy(real, x, b, i, 512); } }
         public void Finish() { } public ISource OpenForVerify(long l) { return this; } public void Dispose() { }
     }
+    static void Logs(string dir)
+    {
+        string f = Path.Combine(dir, "logs"); if (Directory.Exists(f)) Directory.Delete(f, true); Log.SetFolder(f); Func<string> all = () => Log.Bundle("extra", 1000000);
+        Log.Info("nothing should be written"); Ok(!Log.On && !Directory.Exists(f), "log off writes nothing");
+        Ok(Log.Start("about line") && Log.On, "log turns on"); Log.Info("path " + Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) + Path.DirectorySeparatorChar + "x.img"); try { throw new CloneException("boom", new IOException("inner")); } catch (Exception e) { Log.Error("job", e); }
+        string t = all(); Ok(t.Contains("about line") && t.Contains("boom") && t.Contains("inner") && t.Contains("Tests.Logs") && t.Contains("%USERPROFILE%"), "log keeps errors with their trail, without the user name");
+        Log.Stop(); Log.Info("late"); Ok(!Log.On && !all().Contains("late"), "log turns off"); Log.Start("two"); Ok(!all().Contains("didn't close normally"), "normal close isn't called a crash"); Log.Stop();
+        Thread.Sleep(20); File.WriteAllText(Path.Combine(f, "StickTwin log 9998.txt"), "cut off here"); Log.Start("three"); Ok(all().Contains("didn't close normally"), "a crash is noticed next time"); Log.Stop(); File.Delete(Path.Combine(f, "StickTwin log 9998.txt"));
+        for (int i = 0; i < 25; i++) { Log.Start("s" + i); Log.Stop(); Thread.Sleep(3); } Ok(Directory.GetFiles(f).Length == 20, "only the last 20 logs are kept");
+        Log.Start("big"); string line = new string('x', 100000); for (int i = 0; i < 120; i++) Log.Info(line); Ok(Directory.GetFiles(f).All(x => new FileInfo(x).Length < 6 << 20) && Log.Bundle("", 60000, 1).Length < 70000, "logs stay a sensible size"); Log.DeleteAll(); Ok(Log.On && Directory.GetFiles(f).Length == 1, "logs can be deleted");
+    }
     static void Basics(string dir)
     {
         foreach (var wraps in new[] { false, true }) foreach (var full in new[] { false, true })
@@ -243,6 +257,8 @@ static class Tests
                 s.Quiet = true; int had = s.History.Count; f.TestPage(0);
                 wait(f.RunJob("Clone", (pr, c) => { for (int i = 1; i <= 10; i++) { pr.Report(new Progress { Phase = "Copying", Done = i * 100000000L, Total = 1000000000, BytesPerSecond = 5e7, Left = TimeSpan.FromSeconds(10 - i) }); Thread.Sleep(20); } return new Outcome { Head = "Done.", More = "ok" }; }));
                 wait(f.RunJob("Clone", (pr, c) => { throw new CloneException("The target USB was unplugged or stopped responding."); }));
+                using (var b = new System.Drawing.Bitmap(f.ClientSize.Width, f.ClientSize.Height)) using (var g = System.Drawing.Graphics.FromImage(b)) { System.Windows.Forms.Application.DoEvents(); try { g.CopyFromScreen(f.PointToScreen(System.Drawing.Point.Empty), System.Drawing.Point.Empty, b.Size); } catch (System.ComponentModel.Win32Exception) { } b.Save(Path.Combine(to, "fail.png")); }
+                string lg = Log.Bundle("", 100000, 1); Ok(lg.Contains("Clone FAILED") && lg.Contains("unplugged") && lg.Contains("Copying 50%"), "window jobs and failures reach the log");
                 wait(f.RunJob("Clone", (pr, c) => { throw new OperationCanceledException(); }));
                 Ok(s.History.Count == had + 3 && s.History[2].Ok && !s.History[1].Ok && s.History[1].Detail.Contains("unplugged") && s.History[0].Detail.StartsWith("Cancelled"), "jobs run from the window and land in the history");
             }

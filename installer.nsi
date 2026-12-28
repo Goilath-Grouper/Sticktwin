@@ -217,5 +217,7 @@ Section "Uninstall"
   Pop $0
   SetShellVarContext current
   Delete "$APPDATA\StickTwin\settings.json"
+  Delete "$APPDATA\StickTwin\logs\StickTwin log *.txt"
+  RMDir "$APPDATA\StickTwin\logs"
   RMDir "$APPDATA\StickTwin"
 SectionEnd

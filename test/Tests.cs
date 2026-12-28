@@ -258,7 +258,7 @@ static class Tests
                 wait(f.RunJob("Clone", (pr, c) => { for (int i = 1; i <= 10; i++) { pr.Report(new Progress { Phase = "Copying", Done = i * 100000000L, Total = 1000000000, BytesPerSecond = 5e7, Left = TimeSpan.FromSeconds(10 - i) }); Thread.Sleep(20); } return new Outcome { Head = "Done.", More = "ok" }; }));
                 wait(f.RunJob("Clone", (pr, c) => { throw new CloneException("The target USB was unplugged or stopped responding."); }));
                 using (var b = new System.Drawing.Bitmap(f.ClientSize.Width, f.ClientSize.Height)) using (var g = System.Drawing.Graphics.FromImage(b)) { for (int q = 0; q < 10; q++) { System.Windows.Forms.Application.DoEvents(); Thread.Sleep(30); } try { g.CopyFromScreen(f.PointToScreen(System.Drawing.Point.Empty), System.Drawing.Point.Empty, b.Size); } catch (System.ComponentModel.Win32Exception) { } b.Save(Path.Combine(to, "fail.png")); }
-                Ok(f.Controls.OfType<System.Windows.Forms.Button>().Any(x => x.Visible && x.Text == "Save log for Claude"), "a failure offers to save the log");
+                Ok(f.Controls.OfType<System.Windows.Forms.Button>().Any(x => x.Visible && x.Left > 0 && x.Text == "Save log for Claude"), "a failure offers to save the log");
                 string lg = Log.Bundle("", 100000, 1); Ok(lg.Contains("Clone FAILED") && lg.Contains("unplugged") && lg.Contains("Copying 50%"), "window jobs and failures reach the log");
                 wait(f.RunJob("Clone", (pr, c) => { throw new OperationCanceledException(); }));
                 Ok(s.History.Count == had + 3 && s.History[2].Ok && !s.History[1].Ok && s.History[1].Detail.Contains("unplugged") && s.History[0].Detail.StartsWith("Cancelled"), "jobs run from the window and land in the history");

@@ -97,7 +97,7 @@ namespace StickTwin
             start = new Btn { Location = new Point(632, 506), Size = new Size(160, 46), Font = new Font(Font.FontFamily, 11f, FontStyle.Bold) };
             start.Click += (s, e) => { if (running != null) AskCancel(); else Begin(); };
             bar = new Bar { Location = new Point(208, 562), Size = new Size(584, 10) };
-            logLink = new Btn { Text = "Save log for Claude", Location = new Point(642, 577), Size = new Size(150, 28), Visible = false };
+            logLink = new Btn { Text = "Save log for Claude", Location = new Point(642, 577), Size = new Size(150, 28), TabStop = false };
             logLink.Click += (s, e) => SaveLog();
             status = new Label { Location = new Point(206, 578), Size = new Size(434, 22), Font = new Font(Font, FontStyle.Bold), AutoEllipsis = true };
             detail = new Label { Location = new Point(206, 606), Size = new Size(588, 42), Tag = "soft", AutoEllipsis = true };
@@ -506,7 +506,9 @@ namespace StickTwin
             start.Enabled = running != null || (!updating && miss == null); start.Text = running != null ? "Cancel" : page.Action;
             bool solid = !busy && miss == null; start.BackColor = solid ? Theme.Accent : Theme.Card; start.ForeColor = solid ? Color.White : Theme.Ink; start.FlatAppearance.BorderColor = solid ? Theme.Accent : Theme.Line;
         }
-        void Say(string s, string d, Color c) { logLink.Visible = false; status.Text = s; status.ForeColor = c; detail.Text = d; }
+        /// <summary>Slides the button in and out of the window. A control that starts hidden wasn't always drawn when first shown.</summary>
+        void OfferLog(bool on) { logLink.Left = on ? bar.Right - logLink.Width : -5000; logLink.TabStop = on; if (on) { logLink.BringToFront(); logLink.Refresh(); } }
+        void Say(string s, string d, Color c) { OfferLog(false); status.Text = s; status.ForeColor = c; detail.Text = d; }
         void Tell(string s) { Log.Info("Told: " + s); MessageBox.Show(this, s, "StickTwin", MessageBoxButtons.OK, MessageBoxIcon.Information); }
         bool Yes(string s, string title) { bool y = MessageBox.Show(this, s, title, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes; Log.Click("Asked: " + title + " -> " + (y ? "yes" : "no")); return y; }
         bool OnSameDrive(string file, IEnumerable<UsbDrive> d)
@@ -543,7 +545,7 @@ namespace StickTwin
         {
             if (page.Action == null || page.Missing() != null) return; Log.Click("Pressed: " + page.Action + " on " + page.Name);
             Func<IProgress<Progress>, CancellationToken, Outcome> work;
-            try { work = page.Prepare(); } catch (Exception e) { Log.Error("Couldn't start", e); Say("Couldn't start", e.Message, Theme.Danger); logLink.Visible = Log.On; return; }
+            try { work = page.Prepare(); } catch (Exception e) { Log.Error("Couldn't start", e); Say("Couldn't start", e.Message, Theme.Danger); OfferLog(Log.On); return; }
             if (work != null) await RunJob(page.Name, work);
         }
 
@@ -562,7 +564,7 @@ namespace StickTwin
             if (IsDisposed) return;
             if (!o.Quiet) settings.Note(what, o.Head + (o.More == "" ? "" : " " + o.More.Replace("\n", " ")), o.Ok);
             if (closeWhenDone) { exiting = true; Close(); return; }
-            settle.Stop(); settle.Start(); Sync(); bar.Value = o.Ok && !o.Quiet ? 1 : 0; Say(o.Head, o.More, o.Ok ? Theme.Good : stopped ? Theme.Ink : Theme.Danger); logLink.Visible = !o.Ok && !stopped && Log.On;
+            settle.Stop(); settle.Start(); Sync(); bar.Value = o.Ok && !o.Quiet ? 1 : 0; Say(o.Head, o.More, o.Ok ? Theme.Good : stopped ? Theme.Ink : Theme.Danger); OfferLog(!o.Ok && !stopped && Log.On);
             if (!settings.Quiet && !o.Quiet && !stopped)
             {
                 (o.Ok ? System.Media.SystemSounds.Asterisk : System.Media.SystemSounds.Hand).Play();

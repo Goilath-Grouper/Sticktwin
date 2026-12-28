@@ -19,4 +19,4 @@ Both check for new versions when they open. The other files there are used by th
 
 Any USB you copy **to**, format or run an erasing test on is completely erased.
 
-**Post an update:** Actions > Publish update > Run workflow.
+**Updates** are posted automatically when a new version is uploaded and passes its tests.

@@ -1,6 +1,7 @@
 name: Publish update
 
-# Every upload is built and tested. It is only published when someone clicks "Run workflow" on the Actions tab.
+# Every upload is built and tested. If the tests pass and the version number is new, it is posted by itself.
+# "Run workflow" on the Actions tab does the same by hand.
 on:
   push:
     branches: [main]
@@ -29,14 +30,13 @@ jobs:
           ./test/installer.ps1
 
       - name: Publish
-        if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $v = (Get-Content out/latest.json -Raw | ConvertFrom-Json).version
           $tags = gh release list --limit 200 --json tagName --jq '.[].tagName'
           if ($LASTEXITCODE) { throw 'Could not read the posted versions.' }
-          if ($tags -contains "v$v") { throw "Version $v is already posted, so there is nothing to publish." }
+          if ($tags -contains "v$v") { "StickTwin $v is already posted, so nothing new was published." >> $env:GITHUB_STEP_SUMMARY; exit 0 }
           gh release create "v$v" out/StickTwin-Setup.exe out/StickTwin-Portable.zip out/StickTwin.exe out/latest.json --target $env:GITHUB_SHA --latest --title "StickTwin $v" --notes-file NOTES.txt
           if ($LASTEXITCODE) { throw 'GitHub did not accept the release.' }
           "StickTwin $v is posted. Open copies will offer it the next time they start." >> $env:GITHUB_STEP_SUMMARY

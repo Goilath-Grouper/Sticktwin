@@ -4,7 +4,7 @@ $csc = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe
 $ref = '4.7.2', '4.8', '4.8.1' | ForEach-Object { "${env:ProgramFiles(x86)}\Reference Assemblies\Microsoft\Framework\.NETFramework\v$_" } | Where-Object { Test-Path "$_\mscorlib.dll" } | Select-Object -First 1
 if (!$csc -or !$ref) { throw 'Needs Visual Studio with the .NET Framework 4.7.2 or 4.8 targeting pack.' }
 $common = @('/nologo', '/noconfig', '/nostdlib', '/utf8output', '/codepage:65001', '/langversion:7.3', '/optimize+', '/deterministic')
-$common += 'mscorlib', 'System', 'System.Core', 'System.Drawing', 'System.Windows.Forms', 'System.Xml', 'System.Runtime.Serialization' | ForEach-Object { "/r:$ref\$_.dll" }
+$common += 'mscorlib', 'System', 'System.Core', 'System.Drawing', 'System.Windows.Forms', 'System.Xml', 'System.IO.Compression', 'System.Runtime.Serialization' | ForEach-Object { "/r:$ref\$_.dll" }
 New-Item -ItemType Directory -Force out | Out-Null
 & $csc @common /target:winexe /out:out\StickTwin.exe /win32icon:src\app.ico /win32manifest:src\app.manifest (Get-Item src\*.cs)
 if ($LASTEXITCODE) { throw 'StickTwin did not build.' }

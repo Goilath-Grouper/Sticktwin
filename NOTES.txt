@@ -1,2 +1,1 @@
-Get an OS: downloads Linux Mint, Ubuntu, Fedora, Debian and more, checks them and makes a start-up USB. Windows 11 and 10 come from Microsoft's page and are picked up by themselves.
-Mount: open ISO files as drives, and give USBs a drive letter or take it away.
+Multi-boot: put several systems on one USB and pick one from a menu when the PC starts. Add or remove systems any time without erasing the rest.

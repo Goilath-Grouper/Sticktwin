@@ -34,6 +34,9 @@ namespace StickTwin
 
     public interface IDriveProvider
     {
+        MultiInfo Multiboot(UsbDrive d);
+        void SetUpMultiboot(UsbDrive d, bool update, IProgress<Progress> progress, CancellationToken cancel);
+        void AddSystem(UsbDrive d, string file, bool verify, IProgress<Progress> progress, CancellationToken cancel);
         string MountIso(string file);            // returns the new drive, such as E:\
         void UnmountIso(string folder);
         List<UsbPart> Parts(UsbDrive d);
@@ -107,6 +110,9 @@ namespace StickTwin
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool DeleteVolumeMountPointW(string root);
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool GetVolumeInformationW(string root, StringBuilder label, int n, out uint serial, out uint max, out uint flags, StringBuilder fs, int m);
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool FlushFileBuffers(SafeFileHandle h);
@@ -266,7 +272,7 @@ namespace StickTwin
         }
     }
 
-    public class WindowsDrives : IDriveProvider
+    public partial class WindowsDrives : IDriveProvider
     {
         readonly int[] buses;
         /// <summary>7 = USB, 12 = SD card. Internal disks are never listed. The tests pass 15, a virtual disk.</summary>
@@ -441,9 +447,10 @@ namespace StickTwin
 
         // ---- running Windows' own tools
         static string System32(string exe) { return Path.Combine(Environment.SystemDirectory, exe); }
-        static int RunTool(string exe, string args, out string output, Dictionary<string, string> env = null, CancellationToken cancel = default(CancellationToken), Action tick = null)
+        static int RunTool(string exe, string args, out string output, Dictionary<string, string> env = null, CancellationToken cancel = default(CancellationToken), Action tick = null, string folder = null)
         {
             var i = new System.Diagnostics.ProcessStartInfo(exe, args) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+            if (folder != null) i.WorkingDirectory = folder;
             if (env != null) foreach (var e in env) i.EnvironmentVariables[e.Key] = e.Value;
             Log.Info("Running " + Path.GetFileName(exe) + " " + args + (env == null ? "" : "\nfor " + string.Join(", ", env.Values.ToArray())));
             using (var p = System.Diagnostics.Process.Start(i))

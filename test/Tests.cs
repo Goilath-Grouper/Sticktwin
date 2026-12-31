@@ -195,7 +195,7 @@ static class Tests
         p.MakeWindowsUsb(iso, p.List().Single(), true, null, CancellationToken.None); string w = p.Folder(p.List().Single());
         Ok(new DriveInfo(w).DriveFormat == "FAT32" && File.ReadAllText(w + @"efi\boot\bootx64.efi").Trim() == "efi" && File.Exists(w + @"sources\install.swm") && File.Exists(w + @"sources\install2.swm") && !File.Exists(w + @"sources\install.wim"), "Windows install USB: files copied and the big one split");
         Ok(!DriveInfo.GetDrives().Any(d => d.DriveType == DriveType.CDRom && d.IsReady && d.VolumeLabel == "FAKEWIN"), "Windows install USB: ISO closed again"); Detach(v);
-        string me = Assembly.GetExecutingAssembly().Location; Ok(Startup.Set(me, true) && Startup.IsOn && Startup.Set(me, false) && !Startup.IsOn, "start with Windows turns on and off");
+        MultiBoot(p, dir, v); string me = Assembly.GetExecutingAssembly().Location; Ok(Startup.Set(me, true) && Startup.IsOn && Startup.Set(me, false) && !Startup.IsOn, "start with Windows turns on and off");
     }
 
     // ---- things that need no disks
@@ -218,6 +218,19 @@ static class Tests
         Thread.Sleep(20); File.WriteAllText(Path.Combine(f, "StickTwin log 9998.txt"), "cut off here"); Log.Start("three"); Ok(all().Contains("didn't close normally"), "a crash is noticed next time"); Log.Stop(); File.Delete(Path.Combine(f, "StickTwin log 9998.txt"));
         for (int i = 0; i < 25; i++) { Log.Start("s" + i); Log.Stop(); Thread.Sleep(3); } Ok(Directory.GetFiles(f).Length == 20, "only the last 20 logs are kept");
         Log.Start("big"); string line = new string('x', 100000); for (int i = 0; i < 120; i++) Log.Info(line); Ok(Directory.GetFiles(f).All(x => new FileInfo(x).Length < 6 << 20) && Log.Bundle("", 60000, 1).Length < 70000, "logs stay a sensible size"); Log.DeleteAll(); Ok(Log.On && Directory.GetFiles(f).Length == 1, "logs can be deleted");
+    }
+    static void MultiBoot(WindowsDrives p, string dir, string v)
+    {
+        Make(v, 600, "mbr", "ntfs", "PLAIN", "T"); File.WriteAllText(@"T:\x.txt", "x"); Func<UsbDrive> d = () => p.List().Single(); var quiet = new Progress<Progress>(); Ok(p.Multiboot(d()) == null, "multi-boot: a normal USB isn't mistaken for one");
+        using (File.Open(@"T:\x.txt", FileMode.Open, FileAccess.Read, FileShare.None)) Ok((Err(() => p.SetUpMultiboot(d(), false, quiet, CancellationToken.None)) ?? "").Contains("using"), "multi-boot: a USB in use is refused");
+        p.SetUpMultiboot(d(), false, quiet, CancellationToken.None); var m = p.Multiboot(d()); Ok(m != null && m.Systems.Count == 0 && m.Free > 400000000, "multi-boot: menu set up" + (m == null ? "" : ", " + Text.Size(m.Free) + " free at " + m.Folder)); if (m == null) return;
+        string a = Path.Combine(dir, "My Linux é 1.iso"), b = Path.Combine(dir, "two.iso"); File.WriteAllBytes(a, data); File.WriteAllBytes(b, data.Take(5000000).ToArray());
+        p.AddSystem(d(), a, true, quiet, CancellationToken.None); p.AddSystem(d(), b, true, quiet, CancellationToken.None); p.AddSystem(d(), b, true, quiet, CancellationToken.None);
+        m = p.Multiboot(d()); Ok(string.Join(",", m.Systems.Select(x => x.Name)) == "My_Linux_1.iso,two.iso" && File.ReadAllBytes(m.Systems[0].FullName).SequenceEqual(data), "multi-boot: two systems added with safe names");
+        string big = Path.Combine(dir, "big.iso"); using (var f = File.Create(big)) f.SetLength(700 << 20); Ok((Err(() => p.AddSystem(d(), big, false, quiet, CancellationToken.None)) ?? "").Contains("free") && p.Multiboot(d()).Systems.Count == 2, "multi-boot: too big is refused and the rest stay"); File.Delete(big);
+        p.SetUpMultiboot(d(), true, quiet, CancellationToken.None); m = p.Multiboot(d()); Ok(m.Systems.Count == 2 && File.ReadAllBytes(m.Systems[0].FullName).SequenceEqual(data), "multi-boot: updating the menu keeps the systems");
+        m.Systems[1].Delete(); Detach(v); Attach(v); m = p.Multiboot(d()); Ok(m != null && m.Systems.Count == 1 && File.ReadAllBytes(m.Systems[0].FullName).SequenceEqual(data), "multi-boot: still right after plugging in again");
+        Ok(Directory.GetDirectories(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "StickTwin-*").Length == 0, "multi-boot: nothing left behind on the PC"); Detach(v);
     }
     static void Downloads(string dir)
     {
@@ -263,6 +276,7 @@ static class Tests
 
     class NoDrives : IDriveProvider
     {
+        public MultiInfo Multiboot(UsbDrive d) { return new MultiInfo { Free = 41200000000, Systems = { new FileInfo("linuxmint-27-cinnamon-64bit.iso") } }; } public void SetUpMultiboot(UsbDrive d, bool u, IProgress<Progress> p, CancellationToken c) { } public void AddSystem(UsbDrive d, string f, bool v, IProgress<Progress> p, CancellationToken c) { }
         public string MountIso(string f) { return null; } public void UnmountIso(string f) { } public List<UsbPart> Parts(UsbDrive d) { return new List<UsbPart> { new UsbPart { Info = "Partition 1  ·  E:  ·  PHOTOS  ·  exFAT  ·  61.5 GB", Folder = "E:\\" } }; } public void SetLetter(UsbPart p, char l) { } public void RemoveLetter(UsbPart p) { }
         public List<UsbDrive> List() { return new List<UsbDrive>(); } public HashSet<int> DisksOf(string p) { return new HashSet<int>(); } public ISource OpenSource(UsbDrive d, out bool u) { throw new NotSupportedException(); } public ITarget OpenTarget(UsbDrive d) { throw new NotSupportedException(); }
         public void KeepAwake(bool on) { } public string Folder(UsbDrive d) { return null; } public void Format(UsbDrive d, string s, string l) { } public void StretchNtfs(UsbDrive d) { } public bool IsWindowsIso(string i) { return false; } public void MakeWindowsUsb(string i, UsbDrive d, bool v, IProgress<Progress> p, CancellationToken c) { } public string Eject(UsbDrive d) { return null; }

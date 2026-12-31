@@ -117,6 +117,15 @@ namespace StickTwin
             try { using (var r = Ask(url).GetResponse()) using (var s = new StreamReader(r.GetResponseStream(), Encoding.UTF8)) { string t = s.ReadToEnd(); Log.Info("Read " + url + ", " + t.Length + " characters"); return t; } }
             catch (WebException e) { Log.Error("Couldn't read " + url, e); throw new CloneException("Couldn't reach the download site. Check your internet connection and try again.", e); }
         }
+        public static byte[] Bytes(string url, int most, CancellationToken cancel)
+        {
+            try
+            {
+                var q = Ask(url); using (cancel.Register(q.Abort)) using (var r = q.GetResponse()) using (var s = r.GetResponseStream()) using (var o = new MemoryStream())
+                { var b = new byte[1 << 16]; int n; while ((n = s.Read(b, 0, b.Length)) > 0) { cancel.ThrowIfCancellationRequested(); o.Write(b, 0, n); if (o.Length > most) throw new CloneException("The download is bigger than expected, so it wasn't used."); } Log.Info("Downloaded " + url + ", " + o.Length + " bytes"); return o.ToArray(); }
+            }
+            catch (WebException e) { cancel.ThrowIfCancellationRequested(); Log.Error("Couldn't download " + url, e); throw new CloneException("Couldn't download the boot menu. Check your internet connection and try again. Nothing was erased.", e); }
+        }
         static T Json<T>(string url)
         {
             try { using (var s = new MemoryStream(Encoding.UTF8.GetBytes(Read(url)))) return (T)new DataContractJsonSerializer(typeof(T)).ReadObject(s); }

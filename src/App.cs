@@ -86,11 +86,11 @@ namespace StickTwin
             update = new LinkLabel { Location = new Point(14, 590), Size = new Size(170, 48), LinkBehavior = LinkBehavior.HoverUnderline };
             update.LinkClicked += (s, e) => { if (available != null) InstallUpdate(); else CheckForUpdate(true); }; side.Controls.Add(update);
 
-            BuildClone(); BuildSave(); BuildWrite(); BuildGet(); BuildMount(); BuildOpen(); BuildFormat(); BuildHealth(); BuildSpeed(); BuildAuto(); BuildHistory(); BuildSettings();
+            BuildClone(); BuildSave(); BuildWrite(); BuildGet(); BuildMulti(); BuildMount(); BuildOpen(); BuildFormat(); BuildHealth(); BuildSpeed(); BuildAuto(); BuildHistory(); BuildSettings();
             for (int i = 0; i < pages.Count; i++)
             {
                 var p = pages[i];
-                var b = new Btn { Text = p.Name, Tag = "nav", Location = new Point(8, 60 + i * 42), Size = new Size(172, 38), TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(6, 0, 0, 0) };
+                var b = new Btn { Text = p.Name, Tag = "nav", Location = new Point(8, 56 + i * 40), Size = new Size(172, 37), TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(6, 0, 0, 0) };
                 b.FlatStyle = FlatStyle.Flat; b.FlatAppearance.BorderSize = 0; b.Click += (s, e) => ShowPage(p); nav.Add(b); side.Controls.Add(b); Controls.Add(p.Body);
             }
             hint = new Label { Location = new Point(208, 506), Size = new Size(400, 46), Tag = "soft", TextAlign = ContentAlignment.MiddleLeft };
@@ -283,15 +283,21 @@ namespace StickTwin
         }
 
         void OpenPage(OsChoice o) { System.Diagnostics.Process.Start("explorer.exe", "\"" + o.Page + "\""); }
-        Func<IProgress<Progress>, CancellationToken, Outcome> Windows(OsChoice o, string folder, List<UsbDrive> to, bool check, bool drop)
+        /// <summary>Asks how to get Windows. Null means cancelled, "" means the download page is open and the file is on its way.</summary>
+        string AskWindows(OsChoice o, string folder)
         {
-            string iso = Catalog.FindWindows(folder, o.Name); var before = Catalog.IsosIn(folder);
+            string iso = Catalog.FindWindows(folder, o.Name);
             if (iso != null && !Yes("You already have " + Path.GetFileName(iso) + ". Use it?\n\nChoose No to download a new one.", "Use the ISO you have?")) iso = null;
             if (iso == null)
             {
                 if (MessageBox.Show(this, "Microsoft only gives out Windows on its own page, so StickTwin will open it in your browser.\n\n1. On the page, choose the ISO download and pick your language. If it only offers the Media Creation Tool, run that and choose \"ISO file\".\n2. Save it in: " + folder + "\n\nLeave StickTwin open. It makes the USB by itself as soon as the download finishes.", "Download " + o.Name, MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK) return null;
                 OpenPage(o);
             }
+            return iso ?? "";
+        }
+        Func<IProgress<Progress>, CancellationToken, Outcome> Windows(OsChoice o, string folder, List<UsbDrive> to, bool check, bool drop)
+        {
+            var before = Catalog.IsosIn(folder); string iso = AskWindows(o, folder); if (iso == null) return null; if (iso == "") iso = null;
             return (pr, c) =>
             {
                 string f = iso ?? Catalog.WaitForIso(folder, before, pr, c); pr.Report(new Progress { Phase = "Checking the ISO" });
@@ -302,6 +308,79 @@ namespace StickTwin
                 return new Outcome { Head = "Done. Your " + o.Name + " USB is ready.", More = "Restart the PC with it plugged in and pick the USB from the boot menu (often F12, F11, F8 or Esc)." };
             };
         }
+
+        // ---- several systems on one USB
+        class OwnIso { public string File; public override string ToString() { return Path.GetFileName(File) + " – your own file"; } }
+        class OnStick { public FileInfo File; public override string ToString() { return File.Name + "  ·  " + StickTwin.Text.Size(File.Length); } }
+        Picker multiDrive; Label multiState; ListBox multiHas; CheckedListBox multiAdd; Button multiRemove, multiUpdate; MultiInfo multi; bool multiKnown;
+        void BuildMulti()
+        {
+            var p = NewPage("Multi-boot", "Several systems on one USB", "Start a PC from the USB and pick a system from a menu. Add or remove systems any time without erasing the rest. The menu is Ventoy, a free open-source tool.", "Put on USB");
+            Head(p, "USB"); multiDrive = Pick(p); multiDrive.SelectedIndexChanged += (s, e) => ShowMulti();
+            multiState = Head(p, "On this USB"); int y = p.Y; multiHas = Add(p, new ListBox { IntegralHeight = false, BorderStyle = BorderStyle.FixedSingle }, 74, 8, L, 450); multiHas.SelectedIndexChanged += (s, e) => MultiButtons();
+            multiRemove = SmallButton(p, "Remove", 468, y, 120, () =>
+            {
+                var x = multiHas.SelectedItem as OnStick; if (x == null || !Yes("Remove " + x.File.Name + " from this USB?", "Remove this system?")) return;
+                Do("Multi-boot", () => { x.File.Delete(); return new Outcome { Head = "Removed " + x.File.Name }; });
+            });
+            multiUpdate = SmallButton(p, "Update menu", 468, y + 38, 120, async () => { var d = multiDrive.Drive; Log.Click("Pressed: Update menu"); await RunJob("Multi-boot", (pr, c) => { drives.SetUpMultiboot(d, true, pr, c); return new Outcome { Head = "The boot menu is up to date", More = "Version " + Multi.Version + ". Your systems were kept." }; }); if (!IsDisposed) ShowMulti(); });
+            Head(p, "Systems to add"); y = p.Y; multiAdd = Add(p, new CheckedListBox { CheckOnClick = true, IntegralHeight = false, BorderStyle = BorderStyle.FixedSingle }, 118, 6, L, 450); multiAdd.Items.AddRange(Catalog.All.ToArray()); multiAdd.ItemCheck += (s, e) => BeginInvoke((Action)Sync);
+            SmallButton(p, "Add my ISOs", 468, y, 120, () =>
+            {
+                using (var d = new OpenFileDialog { Title = "Choose ISO files", Filter = "ISO files|*.iso|All files|*.*", Multiselect = true }) if (d.ShowDialog(this) == DialogResult.OK)
+                    foreach (var f in d.FileNames) if (!multiAdd.Items.OfType<OwnIso>().Any(x => x.File == f)) { multiAdd.Items.Insert(0, new OwnIso { File = f }); multiAdd.SetItemChecked(0, true); }
+                Sync();
+            });
+            var verify = Check(p, "Check each system after copying (recommended)", true); External(p);
+            p.Missing = () => multiDrive.Drive == null ? (multiDrive.Items.Count > 0 ? "Pick" : "Plug in") + " the USB you want to use." : multiAdd.CheckedItems.Count == 0 ? multi != null ? "Tick the systems to add." : "Tick the systems you want. You can add more later." : null;
+            p.Prepare = () =>
+            {
+                var d = multiDrive.Drive; string folder = getFolder; var own = multiAdd.CheckedItems.OfType<OwnIso>().Select(x => x.File).ToList(); var os = multiAdd.CheckedItems.OfType<OsChoice>().ToList(); bool check = verify.Checked, fresh = multi == null;
+                foreach (var f in own) if (!File.Exists(f)) { Tell(Path.GetFileName(f) + " isn't there any more."); return null; }
+                if (fresh && (OnSameDrive(Path.Combine(folder, "x"), new[] { d }) || own.Any(f => OnSameDrive(f, new[] { d })) || !Erase(new List<UsbDrive> { d }, "This USB needs the boot menu first. That only happens once.\n\n"))) return null;
+                return (pr, c) => AddSystems(d, own, os, folder, check, fresh, pr, c);
+            };
+        }
+
+        Outcome AddSystems(UsbDrive d, List<string> own, List<OsChoice> os, string folder, bool check, bool fresh, IProgress<Progress> pr, CancellationToken c)
+        {
+            // Everything is looked up and measured before the USB is touched.
+            var bad = new List<string>(); var files = own.ToDictionary(f => f, f => false); var web = new List<KeyValuePair<OsChoice, OsFile>>(); long need = own.Sum(f => new FileInfo(f).Length);
+            foreach (var o in os.Where(x => x.Page == null))
+                try { pr.Report(new Progress { Phase = "Finding the newest " + o.Name }); c.ThrowIfCancellationRequested(); var f = o.Find(); need += Catalog.SizeOf(f); web.Add(new KeyValuePair<OsChoice, OsFile>(o, f)); } catch (CloneException e) { bad.Add(o.Name + ": " + e.Message); }
+            foreach (var o in os.Where(x => x.Page != null))
+            {
+                var before = Catalog.IsosIn(folder); string iso = null; Invoke((Action)(() => iso = AskWindows(o, folder))); if (iso == null) { bad.Add(o.Name + ": skipped"); continue; }
+                bool made = iso == ""; if (made) iso = Catalog.WaitForIso(folder, before, pr, c); pr.Report(new Progress { Phase = "Checking the ISO" });
+                if (!drives.IsWindowsIso(iso)) { bad.Add(o.Name + ": " + Path.GetFileName(iso) + " isn't a Windows install ISO"); continue; }
+                files[iso] = made; need += new FileInfo(iso).Length;
+            }
+            if (files.Count + web.Count == 0) throw new CloneException(string.Join("\n", bad.ToArray()));
+            long room = fresh ? d.Size - (200L << 20) : drives.Multiboot(d).Free; if (need > room) throw new CloneException("These need " + StickTwin.Text.Size(need) + ", but this USB has " + StickTwin.Text.Size(Math.Max(0, room)) + ". Untick some or use a bigger USB. " + (fresh ? "Nothing was erased." : "Nothing changed."));
+            if (fresh) drives.SetUpMultiboot(d, false, pr, c);
+            int good = 0;
+            foreach (var f in files) try { drives.AddSystem(d, f.Key, check, pr, c); good++; } catch (CloneException e) { Log.Error("Couldn't add " + f.Key, e); bad.Add(Path.GetFileName(f.Key) + ": " + e.Message); }
+            foreach (var w in web)
+                try
+                {
+                    bool had = File.Exists(Path.Combine(folder, w.Value.Name)); string iso = Catalog.Download(w.Value, Catalog.SizeOf(w.Value), folder, pr, c); drives.AddSystem(d, iso, check, pr, c); good++;
+                    if (!had) try { File.Delete(iso); } catch (IOException) { }      // it's on the stick now, so free the space on the PC
+                }
+                catch (CloneException e) { Log.Error("Couldn't add " + w.Key.Name, e); bad.Add(w.Key.Name + ": " + e.Message); }
+            Invoke((Action)(() => { if (bad.Count == 0) for (int i = multiAdd.Items.Count - 1; i >= 0; i--) { multiAdd.SetItemChecked(i, false); if (multiAdd.Items[i] is OwnIso) multiAdd.Items.RemoveAt(i); } }));
+            return bad.Count > 0 ? new Outcome { Ok = false, Head = good + " of " + (good + bad.Count) + " systems were added", More = string.Join("\n", bad.ToArray()) }
+                : new Outcome { Head = "Done. " + (good == 1 ? "The system is" : "All " + good + " systems are") + " on the USB.", More = "Restart the PC with it plugged in, pick the USB from the boot menu (often F12, F11, F8 or Esc), then pick a system." };
+        }
+
+        void ShowMulti()
+        {
+            if (multiHas == null || page == null || page.Name != "Multi-boot" || running != null) return; var d = multiDrive.Drive; multi = null; multiKnown = false; multiHas.Items.Clear();
+            if (d != null) try { Cursor = Cursors.WaitCursor; multi = drives.Multiboot(d); multiKnown = true; } catch (Exception e) { Log.Error("Couldn't look at the USB", e); } finally { Cursor = Cursors.Default; }
+            if (multi != null) multiHas.Items.AddRange(multi.Systems.Select(f => new OnStick { File = f }).ToArray());
+            multiState.Text = d == null || !multiKnown ? "On this USB" : multi == null ? "Not a multi-boot USB yet. It gets erased once to set it up." : multi.Systems.Count + (multi.Systems.Count == 1 ? " system" : " systems") + " on this USB, " + StickTwin.Text.Size(multi.Free) + " free";
+            MultiButtons(); Sync();
+        }
+        void MultiButtons() { multiRemove.Enabled = multiHas.SelectedItem != null; multiUpdate.Enabled = multi != null; }
 
         // ---- mount ISOs and USBs
         Button mountIso; ListBox isoList; Picker mountDrive; ComboBox mountPart, letters; Button isoOff, partOn, partOff, partOpen, isoOpen; bool showing;
@@ -326,7 +405,7 @@ namespace StickTwin
         }
         static string Letter(object item) { return item == null ? null : ((string)item).Substring(0, 2) + "\\"; }
         void Explore(string at) { if (at != null) try { System.Diagnostics.Process.Start("explorer.exe", at); } catch (Exception e) { Tell("It couldn't be opened: " + e.Message); } }
-        async void Do(string what, Func<Outcome> act) { if (running != null || updating) return; Log.Click("Pressed: " + what); await RunJob(what, (pr, c) => act()); if (!IsDisposed) ShowMounts(); }
+        async void Do(string what, Func<Outcome> act) { if (running != null || updating) return; Log.Click("Pressed: " + what); await RunJob(what, (pr, c) => act()); if (!IsDisposed) { if (page.Name == "Mount") ShowMounts(); else ShowMulti(); } }
         void ShowMounts()
         {
             if (isoList == null || showing) return; showing = true;
@@ -562,6 +641,7 @@ namespace StickTwin
             if (running != null || updating) return;
             if (page != p) Log.Click("Opened page: " + p.Name); page = p; foreach (var x in pages) x.Body.Visible = x == p; NavColours();
             if (p.Name == "History") ShowHistory();
+            if (p.Name == "Multi-boot") ShowMulti();
             if (p.Name == "Mount") ShowMounts();
             if (p.Name == "Auto backup") { ShowAuto(); if (startUp.Enabled) startUp.Checked = Startup.IsOn; }
             Say("", "", Theme.Ink); bar.Value = 0; Sync();
@@ -588,7 +668,7 @@ namespace StickTwin
                 var was = c.Drive; c.BeginUpdate(); c.Items.Clear(); foreach (var d in shown) c.Items.Add(d);
                 int k = was == null ? -1 : shown.FindIndex(d => d.SameAs(was));
                 // Only pre-pick where nothing gets erased. A drive to erase is always the person's own choice.
-                if (k < 0 && c != formatDrive && c != healthDrive && c != ejectDrive && shown.Count > 0) k = 0;
+                if (k < 0 && c != multiDrive && c != formatDrive && c != healthDrive && c != ejectDrive && shown.Count > 0) k = 0;
                 c.SelectedIndex = k; c.EndUpdate();
             }
             foreach (var l in lists)
@@ -597,7 +677,7 @@ namespace StickTwin
                 foreach (var d in shown) if (l != cloneTo || cloneFrom.Drive == null || d.Number != cloneFrom.Drive.Number) l.Items.Add(d, was.Any(x => x.SameAs(d)));
                 l.EndUpdate();
             }
-            filling = false; if (page != null && page.Name == "Mount") ShowMounts(); Sync();
+            filling = false; if (page != null && page.Name == "Mount") ShowMounts(); if (page != null && page.Name == "Multi-boot") ShowMulti(); Sync();
         }
 
         void Sync()
@@ -650,7 +730,7 @@ namespace StickTwin
             if (page.Action == null || page.Missing() != null) return; Log.Click("Pressed: " + page.Action + " on " + page.Name);
             Func<IProgress<Progress>, CancellationToken, Outcome> work;
             try { work = page.Prepare(); } catch (Exception e) { Log.Error("Couldn't start", e); Say("Couldn't start", e.Message, Theme.Danger); OfferLog(Log.On); return; }
-            if (work != null) await RunJob(page.Name, work);
+            if (work != null) { await RunJob(page.Name, work); if (!IsDisposed && page.Name == "Multi-boot") ShowMulti(); }
         }
 
         internal async Task RunJob(string what, Func<IProgress<Progress>, CancellationToken, Outcome> work)

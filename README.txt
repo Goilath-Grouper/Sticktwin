@@ -15,3 +15,6 @@ that file in your chat. The log stays on your PC until you do.
 
 If you used the portable copy, delete this folder to remove it.
 If you installed it, remove it in Windows Settings, under Apps.
+
+The multi-boot menu is Ventoy (www.ventoy.net), free software under the GPLv3.
+StickTwin downloads it from Ventoy's official release when you first need it.

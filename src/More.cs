@@ -18,7 +18,7 @@ namespace StickTwin
         {
             foreach (var g in pages.Select(p => p.Section).Distinct())
             {
-                string name = g; var b = new Btn { Tag = "nav", AccessibleName = name, FlatStyle = FlatStyle.Flat, Font = new Font(Font, FontStyle.Bold), TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(4, 0, 0, 0), Size = new Size(172, 32), UseMnemonic = false };
+                string name = g; var b = new GroupBtn { Text = name, Tag = "nav", AccessibleName = name, FlatStyle = FlatStyle.Flat, Font = new Font(Font, FontStyle.Bold), TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(18, 0, 0, 0), Size = new Size(172, 32), UseMnemonic = false };
                 b.FlatAppearance.BorderSize = 0; b.Click += (s, e) => { openSection = openSection == name ? null : name; PlaceNav(); }; heads.Add(b); side.Controls.Add(b);
             }
             foreach (var x in pages)
@@ -32,7 +32,7 @@ namespace StickTwin
             float k = ClientSize.Width / 812f; float y = 54; int x = (int)(8 * k); Action<Button, bool, float> put = (b, on, h) => { b.TabStop = on; b.Location = new Point(on ? x : -5000, (int)(y * k)); if (on) y += h; };
             foreach (var h in heads)
             {
-                bool mine = h.AccessibleName == openSection; h.Text = (mine ? "▾  " : "▸  ") + h.AccessibleName; put(h, squeeze == null, 34);
+                bool mine = h.AccessibleName == openSection; ((GroupBtn)h).Open = mine; put(h, squeeze == null, 34);
                 for (int i = 0; i < pages.Count; i++) if (pages[i].Section == h.AccessibleName) put(nav[i], squeeze != null ? pages[i].Name == "Compress" : mine, 33); if (mine) y += 4;
             }
         }
@@ -75,9 +75,9 @@ namespace StickTwin
         ListView apps; TextBox appFind; List<InstalledApp> installed = new List<InstalledApp>(); bool loadingApps;
         void BuildUninstall()
         {
-            var p = NewPage("Uninstall", "Uninstall programs", "Removes programs from this PC, including stubborn ones such as Microsoft Edge.", "Uninstall"); p.Y = 70;
+            var p = NewPage("Uninstall", "Uninstall programs", "Removes programs from this PC, including stubborn ones such as Microsoft Edge.", "Uninstall"); p.Y = 80;
             int y = p.Y; appFind = Add(p, new TextBox { AccessibleName = "Search programs" }, 28, 8, L, 450); SmallButton(p, "Refresh", 468, y - 2, 120, LoadApps); appFind.TextChanged += (s, e) => ShowApps();
-            apps = Add(p, new ListView { View = View.Details, FullRowSelect = true, MultiSelect = false, HideSelection = false, BorderStyle = BorderStyle.FixedSingle, ShowItemToolTips = true, AccessibleName = "Programs" }, 300, 10); apps.Columns.Add("Program", 290); apps.Columns.Add("Version", 110); apps.Columns.Add("Made by", 160); apps.SelectedIndexChanged += (s, e) => Sync();
+            apps = Add(p, new ListView { View = View.Details, FullRowSelect = true, MultiSelect = false, HideSelection = false, BorderStyle = BorderStyle.FixedSingle, ShowItemToolTips = true, AccessibleName = "Programs" }, 288, 8); apps.Columns.Add("Program", 290); apps.Columns.Add("Version", 110); apps.Columns.Add("Made by", 160); apps.SelectedIndexChanged += (s, e) => Sync();
             var normal = Radio(p, "Uninstall: runs the program's own uninstaller", true); var force = Radio(p, "Force remove: also deletes what it leaves behind, for programs that won't go"); force.CheckedChanged += (s, e) => Sync();
             p.Missing = () => { p.Action = force.Checked ? "Force remove" : "Uninstall"; return loadingApps ? "Listing your programs…" : apps.SelectedItems.Count == 0 ? "Pick a program." : null; };
             p.Prepare = () =>
@@ -118,6 +118,17 @@ namespace StickTwin
                 try { string a = await t; Log.Info("AI explained:\n" + a); w.Put(a + "\n\n(Written by the AI on your PC, which can be wrong.)"); } catch (Exception e) { Log.Error("Asking the AI", e); w.Put(e.Message); }
                 await show;
             }
+        }
+    }
+
+    /// <summary>A sidebar heading with an arrow that shows whether its pages are open.</summary>
+    class GroupBtn : Btn
+    {
+        bool open; public bool Open { get { return open; } set { open = value; AccessibleDescription = value ? "Open" : "Closed"; Invalidate(); } }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e); float u = Height / 32f, x = 11 * u, y = Height / 2f; e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            var p = open ? new[] { new PointF(x - 4 * u, y - 2 * u), new PointF(x + 4 * u, y - 2 * u), new PointF(x, y + 3 * u) } : new[] { new PointF(x - 2 * u, y - 4 * u), new PointF(x + 3 * u, y), new PointF(x - 2 * u, y + 4 * u) }; using (var b = new SolidBrush(ForeColor)) e.Graphics.FillPolygon(b, p);
         }
     }
 

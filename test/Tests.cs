@@ -390,11 +390,10 @@ static class Tests
 
     static void MacSite(string dir)
     {
-        foreach (var o in Mac.All) try { var f = o.Find(); Console.WriteLine("  " + o.Name + ": " + Text.Size(Catalog.SizeOf(f)) + " " + f.Url); } catch (Exception e) { Console.WriteLine("SITE BAD " + o.Name + ": " + e.Message); }
-        try
+        foreach (var which in new[] { "High Sierra", "Tahoe" }) try
         {
-            var o = Mac.All.First(x => x.Name.Contains("High Sierra")); var f = o.Find(); var pr = new Progress<Progress>(); var c = CancellationToken.None; string d = Path.Combine(dir, "mac"), dmg = Catalog.Download(f, Catalog.SizeOf(f), d, pr, c), part = Mac.Unpack(dmg, d, pr, c); Console.WriteLine("  unpacked " + Path.GetFileName(part) + " " + Text.Size(new FileInfo(part).Length));
-            string v = Vhd(dir, "m"); Make(v, 3000, "mbr", "ntfs", "OLD", "T"); var p = new WindowsDrives(15); using (var t = p.OpenTarget(p.List().Single())) Mac.Write(t, part, o.Name, true, pr, c); Detach(v); Attach(v); bool busy; using (var s = p.OpenSource(p.List().Single(), out busy)) { var h = Cloner.ReadHead(s); var l = Layout.Parse(h, h.Length, s.SectorSize, s.Length); var x = new DiskReader(s).Read((1 << 20) + 1024, 2); Ok(l.IsGpt && l.Parts.Count == 1 && x[0] == 'H', "macOS recovery USB made from Apple's file, and Windows accepts its partition table"); } Detach(v); File.Delete(v); Directory.Delete(d, true);
+            var o = Mac.All.First(x => x.Name.Contains(which)); var f = o.Find(); var pr = new Progress<Progress>(); var c = CancellationToken.None; string d = Path.Combine(dir, "mac"), dmg = Catalog.Download(f, Catalog.SizeOf(f), d, pr, c), part = Mac.Unpack(dmg, d, pr, c); Console.WriteLine("  unpacked " + Path.GetFileName(part) + " " + Text.Size(new FileInfo(part).Length));
+            string v = Vhd(dir, "m"); Make(v, 3000, "mbr", "ntfs", "OLD", "T"); var p = new WindowsDrives(15); using (var t = p.OpenTarget(p.List().Single())) Mac.Write(t, part, o.Name, true, pr, c); Detach(v); Attach(v); bool busy; using (var s = p.OpenSource(p.List().Single(), out busy)) { var h = Cloner.ReadHead(s); var l = Layout.Parse(h, h.Length, s.SectorSize, s.Length); var x = new DiskReader(s).Read((1 << 20) + 1024, 2); Ok(l.IsGpt && l.Parts.Count == 1 && x[0] == 'H', o.Name + " recovery USB made from Apple's file, and Windows accepts its partition table"); } Detach(v); File.Delete(v); Directory.Delete(d, true);
         }
         catch (Exception e) { Ok(!(e is CloneException) ? false : true, "macOS download: " + e.Message); Console.WriteLine("SITE BAD macOS: " + e); }
     }

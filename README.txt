@@ -19,5 +19,11 @@ If you installed it, remove it in Windows Settings, under Apps.
 The multi-boot menu is Ventoy (www.ventoy.net), free software under the GPLv3.
 StickTwin downloads it from Ventoy's official release when you first need it.
 
+macOS recovery files come straight from Apple and only work on Intel Macs.
+
+Before force removing a program, StickTwin saves its registry entry in
+C:\ProgramData\StickTwin uninstall backups. Double-click restore.reg there
+to put the entry back.
+
 Compressing uses FFmpeg (ffmpeg.org, GPL) and 7-Zip (7-zip.org, LGPL), downloaded
 from their official releases when you first need them.

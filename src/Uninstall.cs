@@ -258,7 +258,7 @@ namespace StickTwin
         /// <summary>Flips only the "Edge is uninstallable" rule. Null if the rule isn't there.</summary>
         public static string AllowEdge(string json)
         {
-            var m = Regex.Match(json, "\"\\$comment\"\\s*:\\s*\"Edge is uninstallable[^\"]*\"[^{}]*?\"defaultState\"\\s*:\\s*\"(\\w+)\"", RegexOptions.Singleline | RegexOptions.IgnoreCase); if (!m.Success) return null; var g = m.Groups[1];
+            var m = Regex.Match(json, "\"\\$comment\"\\s*:\\s*\"Edge is uninstallable[^\"]*\"(?:(?!\\$comment).)*?\"defaultState\"\\s*:\\s*\"(\\w+)\"", RegexOptions.Singleline | RegexOptions.IgnoreCase); if (!m.Success) return null; var g = m.Groups[1];
             return json.Substring(0, g.Index) + "enabled" + json.Substring(g.Index + g.Length);
         }
     }

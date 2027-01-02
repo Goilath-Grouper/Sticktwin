@@ -28,7 +28,7 @@ namespace StickTwin
     [DataContract]
     public class Settings
     {
-        [DataMember] public bool? Dark; [DataMember] public bool Quiet; [DataMember] public bool ToldTray; [DataMember] public bool NoLog; [DataMember] public bool Ai; [DataMember] public string AiServer; [DataMember] public string FindIn; [DataMember] public Watch Watch; internal bool LookOnly; public string Home { get { return Path.GetDirectoryName(file); } }
+        [DataMember] public bool? Dark; [DataMember] public bool Quiet; [DataMember] public bool ToldTray; [DataMember] public bool NoLog; [DataMember] public bool Ai; [DataMember] public string AiServer; [DataMember] public bool? Stix; [DataMember] public bool StixSpeaks, StixWindows; [DataMember] public string FindIn; [DataMember] public Watch Watch; internal bool LookOnly; public string Home { get { return Path.GetDirectoryName(file); } }
         [DataMember] public List<HistoryItem> History = new List<HistoryItem>();
         [DataMember] public List<AutoBackup> Auto = new List<AutoBackup>();
         string file;

@@ -24,10 +24,11 @@ Ok ((Test-Path "$dir\StickTwin.exe") -and (Test-Path $menu) -and (Test-Path $des
 Ok ((Get-ItemProperty $key).DisplayVersion -eq $ver -and (Get-ItemProperty $key).InstallLocation -eq $dir) 'install: listed in Windows'
 Ok ((New-Object -ComObject WScript.Shell).CreateShortcut($desk).TargetPath -eq "$dir\StickTwin.exe") 'install: shortcut points at the app'
 Set-ItemProperty $key DisplayVersion '0.0.1'
+Ok ($null -eq (Get-ItemProperty $key).Stix) 'install: the helper is only added when asked for'
 $p = Start-Process "$dir\StickTwin.exe" -PassThru; Ok ((Title $p) -like 'StickTwin*') 'install: opens'
 Ok ((Get-ItemProperty $key).DisplayVersion -eq $ver) 'install: listed version follows updates'
 Shut $p
-Ok ((Setup '/S') -eq 0) 'install: running setup again works'
+Ok ((Setup '/S /STIX') -eq 0 -and (Get-ItemProperty $key).Stix -eq 1) 'install: running setup again works, and adds the helper'
 Set-Content "$dir\my backup.img" 'mine'
 Start-Process "$dir\Uninstall.exe" '/S' -Wait
 for ($i = 0; $i -lt 40 -and (Test-Path $key); $i++) { Start-Sleep -Milliseconds 500 }

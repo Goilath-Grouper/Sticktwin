@@ -75,7 +75,7 @@ namespace StickTwin
         static readonly OsFile ghost = new OsFile { Name = "gs10080w64.exe", Label = "the PDF tool (only once)", Url = "https://github.com/ArtifexSoftware/ghostpdl-downloads/releases/download/gs10080/gs10080w64.exe", Sha256 = "52a91b8bf09298788d7a57b9206127026c23eacd75405f0a131e26dc381dce50" };
 
         /// <summary>With administrator rights the tools live where only administrators can change them; otherwise in the person's own folder.</summary>
-        static string Home()
+        internal static string Home()
         {
             if (!Rights.Admin) { string d = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "StickTwin", "tools"); Directory.CreateDirectory(d); return d; }
             string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "StickTwinTools"); var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);

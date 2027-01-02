@@ -14,7 +14,7 @@ static class Tests
         string dir = Path.Combine(Path.GetTempPath(), "sticktwin-test"); Directory.CreateDirectory(dir);
         try
         {
-            MainForm.Testing(); Logs(dir); Updates(dir); Basics(dir); Downloads(dir); Smart(dir); Extras(dir); if (a.Contains("--disks")) Compress(dir, a[0]); if (a.Contains("--net")) { Sites(); MacSite(dir); }
+            MainForm.Testing(); Logs(dir); Updates(dir); Basics(dir); Downloads(dir); Smart(dir); Extras(dir); Helper(dir); if (a.Contains("--disks")) Compress(dir, a[0]); if (a.Contains("--net")) { Sites(); MacSite(dir); Speech(); }
             if (a.Contains("--shots")) Shots(Path.GetFullPath("out/shots"));
             if (a.Contains("--disks")) { Launch(dir, a[0]); Removal(dir); Recover(dir); Disks(dir); }
         }
@@ -136,7 +136,7 @@ static class Tests
             r = Go(p, new JobSpec { Mode = Mode.Clone, From = from, To = { t1, t2 }, Options = Opt(true, false) }); Ok(r.Dests.All(d => d.Error == null && d.Verified), k + ": cloned to a smaller and a bigger disk at once");
             Detach(a); Detach(b); Detach(c); Attach(b); Check(b, k + ": smaller clone", 0); Detach(b); Attach(c); Check(c, k + ": bigger clone", 0);
 
-            var again = p.List().Single(); r = Go(p, new JobSpec { Mode = Mode.Write, File = img, To = { again }, Options = Opt(true, true) });
+            var again = p.List().Single(); r = Go(p, new JobSpec { Mode = Mode.Write, File = k.EndsWith("ntfs") || k.EndsWith("fat32") ? Path.Combine(dir, "sets", "three.stset") : img, To = { again }, Options = Opt(true, true) });
             Ok(r.Dests[0].Error == null && r.Dests[0].Grown, k + ": restored and stretched " + r.Dests[0].GrowNote); Check(c, k + ": stretched", 380); Detach(c); Attach(c); Check(c, k + ": stretched, plugged in again", 380);
             again = p.List().Single(); r = Go(p, new JobSpec { Mode = Mode.Write, File = img + ".stwin", Password = "pässword 1", To = { again }, Options = Opt(true, true) });
             Ok(r.Dests[0].Error == null && r.Dests[0].Grown, k + ": locked backup restored and stretched " + r.Dests[0].GrowNote); Check(c, k + ": from a locked backup", 380); Detach(c);
@@ -171,6 +171,7 @@ static class Tests
         string to = Path.Combine(dir, "found"); if (Directory.Exists(to)) Directory.Delete(to, true); Directory.CreateDirectory(to); Ok(FileLists.Save(l7.Concat(l).ToList(), to, bad, pr, c) == 2 && File.ReadAllText(Path.Combine(to, "file number 7.txt")) == "7" && File.ReadAllText(Path.Combine(to, "new idea.txt")) == "new", k + ": found files are saved out of the backups");
         File.Delete(FileListsPath()); string was = Directory.GetFiles(Path.Combine(at, Sets.Shared), "*.gz", SearchOption.AllDirectories).Length + ""; File.Delete(one); int gone = Sets.Prune(at); Ok(gone > 0 && gone < int.Parse(was), k + ": pieces only the old backup used are cleared out (" + gone + " of " + was + ")"); using (var s = new SetSource(two)) { var b = new byte[Sets.Piece]; for (long o = 0; o < s.Length; o += b.Length) s.Read(o, b, (int)Math.Min(b.Length, s.Length - o)); } Ok(true, k + ": the newer backup is still whole");
         File.Delete(@"S:\new idea.txt"); File.WriteAllText(@"S:\folder\inner\file number 7.txt", "7"); Thread.Sleep(300);
+        Go(p, new JobSpec { Mode = Mode.Save, From = from, File = Path.Combine(at, "three.stset"), Changes = true, Options = Opt(true, false) });
     }
     static string FileListsPath() { return Directory.GetFiles(FileLists.Home).First(); }
     static void Pair(WindowsDrives p, string dir, string a, string b)
@@ -426,6 +427,19 @@ static class Tests
         var e = Uninstaller.Force(edge, new RemovePlan(), pr, c); Console.WriteLine("  Edge: " + e.Head + " " + e.More); if (before != null) { Ok(File.ReadAllBytes(rules).SequenceEqual(before), "the Windows file that guards Edge is put back"); Console.WriteLine("  owner: " + File.GetAccessControl(rules).GetOwner(typeof(System.Security.Principal.NTAccount))); }
     }
 
+    static void Helper(string dir)
+    {
+        foreach (var x in new[] { "how do i get deleted photos back?|Recover files", "Is my USB fake?|Health test", "How do I make a Windows USB?|Get an OS", "Make a video small enough for Discord|Compress", "copy one stick to another|Clone", "cut a video|Video", "remove microsoft edge|Uninstall", "it failed, what now|Settings", "email a big pdf|Compress", "install macos on my imac|Get an OS", "which backup has my file|Find in backups", "my usb is not showing up in the list|Mount", "put several systems on one usb|Multi-boot", "can i lock my backup with a password|Back up" })
+        { string page, a = Stix.Offline(x.Split('|')[0], out page); Ok(page == x.Split('|')[1] && a.Length > 20, "Stix: " + x.Split('|')[0] + " -> " + page); }
+        string to; string none = Stix.Offline("what is the capital of peru", out to); Ok(to == null && none.Contains("don't have an answer"), "Stix says so when there's no answer"); Ok(Stix.Split("Open it. [page:clone] [page:Delete everything]", new[] { "Clone" }, out to) == "Open it." && to == "Clone", "Stix only links to real pages"); Ok(Voice.Spoken("Go to https://x.y/z now,\n10 MB “ISO”") == "Go to the link now, 10 megabytes eye ess oh", "answers are tidied before they're read out");
+    }
+    static void Speech()
+    {
+        var pr = new Progress<Progress>(); var c = CancellationToken.None; foreach (bool win in new[] { true, false })
+            try { if (!win) { Voice.Get(pr, c); Ok(Voice.Ready, "Stix's voice downloads and checks out"); } var t = Stopwatch.StartNew(); string w = Voice.Make("Hello! I'm Stix. Let's get your photos back.", win, c); var b = File.ReadAllBytes(w); var l = Voice.Loudness(b); File.Delete(w); Ok(l.Length > 30 && l.Length < 300 && l.Max() > 0.2 && l.Min() < 0.1, (win ? "Windows' voice" : "Stix's voice") + " speaks for " + l.Length / 20.0 + " s, made in " + t.Elapsed.TotalSeconds.ToString("0.0") + " s"); if (!win) { Voice.Remove(); Ok(!Voice.Ready, "Stix's voice can be removed"); } }
+            catch (Exception e) { if (win) Console.WriteLine("  no Windows voice here: " + e.Message); else Ok(false, "Stix's voice: " + e); }
+    }
+
     static void MacSite(string dir)
     {
         foreach (var which in new[] { "High Sierra", "Tahoe" }) try
@@ -442,7 +456,7 @@ static class Tests
         var l = new List<UsbDrive> { new UsbDrive { Number = 2, Name = "SanDisk Ultra", Size = 61530439680, Letters = "E:", Removable = true }, new UsbDrive { Number = 3, Name = "Kingston DataTraveler 3.0", Size = 61991813120, Letters = "F:", Removable = true }, new UsbDrive { Number = 4, Name = "Samsung BAR Plus", Size = 128320801792, Letters = "G:", Removable = true } };
         foreach (var dark in new[] { false, true })
         {
-            var s = Settings.LoadFile(Path.Combine(to, "none.json")); s.Dark = dark; s.Ai = true; s.History.Add(new HistoryItem { When = new DateTime(2026, 12, 25, 18, 30, 0), What = "Clone", Detail = "Done. The copy matches the original.", Ok = true }); s.History.Add(new HistoryItem { When = new DateTime(2026, 12, 25, 18, 10, 0), What = "Health test", Detail = "This USB isn't the size it claims", Ok = false });
+            var s = Settings.LoadFile(Path.Combine(to, "none.json")); s.Dark = dark; s.Ai = true; s.Stix = dark; s.History.Add(new HistoryItem { When = new DateTime(2026, 12, 25, 18, 30, 0), What = "Clone", Detail = "Done. The copy matches the original.", Ok = true }); s.History.Add(new HistoryItem { When = new DateTime(2026, 12, 25, 18, 10, 0), What = "Health test", Detail = "This USB isn't the size it claims", Ok = false });
             s.Auto.Add(new AutoBackup { Key = "x", Name = "SanDisk Ultra", Folder = @"D:\Backups", Last = new DateTime(2026, 12, 25, 18, 0, 0) });
             var f = new MainForm(new NoDrives(), s); f.StartPosition = System.Windows.Forms.FormStartPosition.Manual; f.Location = new System.Drawing.Point(10, 10); f.Show(); for (int i = 0; i < 20; i++) { System.Windows.Forms.Application.DoEvents(); Thread.Sleep(50); }
             f.TestFill(l);

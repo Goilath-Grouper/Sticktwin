@@ -1,1 +1,1 @@
-New: repeat backups that only save what changed, finding files in your backups, comparing two USBs, trimming and joining videos, smaller PDFs, and a watched folder that shrinks new files by itself.
+New: Stix, an optional helper with a voice. Also repeat backups that only save what changed, finding files in your backups, comparing two USBs, trimming and joining videos, smaller PDFs, and a watched folder that shrinks new files by itself.

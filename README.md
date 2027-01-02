@@ -14,6 +14,7 @@ A USB toolbox for Windows 10 and 11.
 - **Mount** ISO files and USB drives
 - **Compress** videos, photos, music and PDFs, make zip and 7z files, and extract archives, using [FFmpeg](https://ffmpeg.org), [7-Zip](https://www.7-zip.org) and [Ghostscript](https://www.ghostscript.com), downloaded from their official releases
 - **Trim and join** videos, and **watch a folder** so new files in it are made smaller by themselves
+- **Stix**, an optional helper that answers questions out loud, using [Piper](https://github.com/rhasspy/piper) and a public-domain voice, all on your own PC
 - Optional right-click menu, and optional AI help from LM Studio on your own PC
 - **Recover files** that were deleted or lost in a quick format, from a USB or a backup
 - **Uninstall** programs, and force out ones that won't go

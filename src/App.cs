@@ -58,7 +58,7 @@ namespace StickTwin
                 string exe = Application.ExecutablePath;
                 Updater.CleanUp(exe); Install.SyncVersion(exe);
                 try { foreach (var f in Directory.GetFiles(Path.GetTempPath(), "sticktwin-open-*.img")) File.Delete(f); } catch (Exception) { }
-                var settings = Settings.Load(exe); FileLists.Home = Path.Combine(settings.Home, "StickTwin file lists"); Watch(exe, args, settings); ShellMenu.Follow(exe);
+                var settings = Settings.Load(exe); if (settings.Stix == null && Install.WantsStix(exe)) settings.Stix = settings.StixSpeaks = true; FileLists.Home = Path.Combine(settings.Home, "StickTwin file lists"); Watch(exe, args, settings); ShellMenu.Follow(exe);
                 using (var form = new MainForm(new WindowsDrives(), settings, tray))
                 {
                     var wait = ThreadPool.RegisterWaitForSingleObject(show, (s, t) => { try { form.BeginInvoke((Action)form.Reveal); } catch (InvalidOperationException) { } }, null, -1, false);
@@ -107,7 +107,7 @@ namespace StickTwin
             update.LinkClicked += (s, e) => { if (available != null) InstallUpdate(); else CheckForUpdate(true); }; side.Controls.Add(update);
 
             section = "USB"; BuildClone(); BuildSave(); BuildWrite(); BuildOpen(); BuildAuto(); BuildFormat(); BuildRecover(); BuildHealth(); BuildSpeed(); BuildCompare(); BuildMount();
-            section = "Systems"; BuildGet(); BuildMulti(); section = "Files"; BuildSqueeze(); BuildVideo(); BuildWatch(); BuildFind(); section = "PC and settings"; BuildUninstall(); BuildHistory(); BuildSettings(); BuildNav(side);
+            section = "Systems"; BuildGet(); BuildMulti(); section = "Files"; BuildSqueeze(); BuildVideo(); BuildWatch(); BuildFind(); section = "PC and settings"; BuildStix(); BuildUninstall(); BuildHistory(); BuildSettings(); BuildNav(side);
             hint = new Label { Location = new Point(208, 506), Size = new Size(400, 46), Tag = "soft", TextAlign = ContentAlignment.MiddleLeft };
             start = new Btn { Location = new Point(632, 506), Size = new Size(160, 46), Font = new Font(Font.FontFamily, 11f, FontStyle.Bold) };
             start.Click += (s, e) => { if (running != null) AskCancel(); else Begin(); };
@@ -722,7 +722,7 @@ namespace StickTwin
         void ShowPage(Page p)
         {
             if (running != null || updating) return;
-            if (page != p) Log.Click("Opened page: " + p.Name); page = p; openSection = p.Section; PlaceNav(); foreach (var x in pages) x.Body.Visible = x == p; NavColours(); if (p.Name == "Uninstall") LoadApps(); if (p.Name == "Watch folder") ShowWatch();
+            if (page != p) Log.Click("Opened page: " + p.Name); page = p; openSection = p.Section; PlaceNav(); foreach (var x in pages) x.Body.Visible = x == p; NavColours(); if (p.Name == "Uninstall") LoadApps(); if (p.Name == "Watch folder") ShowWatch(); if (p.Name == "Ask Stix") { StixState(); if (settings.Stix == true) { ask.Focus(); if (settings.StixSpeaks && !settings.StixWindows && !test && !Voice.Ready) BeginInvoke((Action)(() => AddStix(true))); } } else Quiet();
             if (p.Name == "History") ShowHistory();
             if (p.Name == "Multi-boot") ShowMulti();
             if (p.Name == "Mount") ShowMounts();
@@ -751,7 +751,7 @@ namespace StickTwin
                 var was = c.Drive; c.BeginUpdate(); c.Items.Clear(); foreach (var d in shown) c.Items.Add(d);
                 int k = was == null ? -1 : shown.FindIndex(d => d.SameAs(was));
                 // Only pre-pick where nothing gets erased. A drive to erase is always the person's own choice.
-                if (k < 0 && c != multiDrive && c != formatDrive && c != healthDrive && c != ejectDrive && shown.Count > 0) k = 0;
+                if (k < 0 && c != diffB && c != multiDrive && c != formatDrive && c != healthDrive && c != ejectDrive && shown.Count > 0) k = 0;
                 c.SelectedIndex = k; c.EndUpdate();
             }
             foreach (var l in lists)

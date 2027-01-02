@@ -1,5 +1,5 @@
 ; StickTwin setup. Installs normally, or just puts a portable copy in a folder.
-; Switches: /S silent, /PORTABLE portable copy, /NODESKTOP no desktop shortcut, /D=folder (must be last)
+; Switches: /S silent, /PORTABLE portable copy, /NODESKTOP no desktop shortcut, /STIX add the helper, /D=folder (must be last)
 Unicode true
 !include MUI2.nsh
 !include FileFunc.nsh
@@ -36,7 +36,7 @@ Page custom ChoicePage ChoiceLeave
 !insertmacro MUI_PAGE_DIRECTORY
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPortable
 !define MUI_COMPONENTSPAGE_NODESC
-!define MUI_COMPONENTSPAGE_TEXT_TOP "Choose the shortcuts you want."
+!define MUI_COMPONENTSPAGE_TEXT_TOP "Choose what to add."
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_NOAUTOCLOSE
@@ -104,6 +104,12 @@ Section "Desktop shortcut" SecDesk
   ${EndIf}
 SectionEnd
 
+Section /o "Stix, a helper with a voice (downloads 86 MB later)" SecStix
+  ${If} $Portable == 0
+    WriteRegDWORD HKLM "${KEY}" "Stix" 1
+  ${EndIf}
+SectionEnd
+
 Function .onInit
   SetRegView 64
   StrCpy $NormalDir "$PROGRAMFILES64\StickTwin"
@@ -127,6 +133,11 @@ Function .onInit
   ${GetOptions} $0 "/NODESKTOP" $1
   ${IfNot} ${Errors}
     !insertmacro UnselectSection ${SecDesk}
+  ${EndIf}
+  ClearErrors
+  ${GetOptions} $0 "/STIX" $1
+  ${IfNot} ${Errors}
+    !insertmacro SelectSection ${SecStix}
   ${EndIf}
   Call Suggest
   ${If} ${Silent}

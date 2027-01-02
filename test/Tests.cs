@@ -4,6 +4,8 @@ using StickTwin;
 
 static class Tests
 {
+    /// <summary>Closing with the X, which Windows tells apart from a program asking.</summary>
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, int m, IntPtr a, IntPtr b);
     static int fails;
     static void Ok(bool b, string n) { Console.WriteLine((b ? "PASS " : "FAIL ") + n); if (!b) fails++; }
     static string Err(Action a) { try { a(); return null; } catch (Exception e) { return e.Message; } }
@@ -14,7 +16,7 @@ static class Tests
         string dir = Path.Combine(Path.GetTempPath(), "sticktwin-test"); Directory.CreateDirectory(dir);
         try
         {
-            MainForm.Testing(); Logs(dir); Updates(dir); Basics(dir); Downloads(dir); Smart(dir); Extras(dir); if (a.Contains("--disks")) Compress(dir, a[0]); if (a.Contains("--net")) { Sites(); MacSite(dir); }
+            MainForm.Testing(); Logs(dir); Updates(dir); Basics(dir); Downloads(dir); Smart(dir); Extras(dir); Helper(dir); if (a.Contains("--disks")) Compress(dir, a[0]); if (a.Contains("--net")) { Sites(); MacSite(dir); Speech(); }
             if (a.Contains("--shots")) Shots(Path.GetFullPath("out/shots"));
             if (a.Contains("--disks")) { Launch(dir, a[0]); Removal(dir); Recover(dir); Disks(dir); }
         }
@@ -122,6 +124,7 @@ static class Tests
             var r = Go(p, new JobSpec { Mode = Mode.Save, From = from, File = img, Options = Opt(false, false) }); Ok(r.Dests[0].Verified && new FileInfo(img).Length == from.Size, k + ": full backup");
             r = Go(p, new JobSpec { Mode = Mode.Save, From = from, File = img + ".gz", Compress = true, Options = Opt(true, false) }); Ok(r.Dests[0].Verified && r.Bytes < 60000000, k + ": used space only (" + Text.Size(r.Bytes) + " of " + Text.Size(from.Size) + ")");
             r = Go(p, new JobSpec { Mode = Mode.Save, From = from, File = img + ".stwin", Password = "pässword 1", Options = Opt(true, false) }); Ok(r.Dests[0].Verified, k + ": locked backup");
+            Repeat(p, from, dir, k);
             Ok((Err(() => ImageFile.Measure(img + ".stwin", "wrong", null, CancellationToken.None)) ?? "").Contains("password"), k + ": wrong password refused");
             Browse(img, dir, k);
 
@@ -135,12 +138,13 @@ static class Tests
             r = Go(p, new JobSpec { Mode = Mode.Clone, From = from, To = { t1, t2 }, Options = Opt(true, false) }); Ok(r.Dests.All(d => d.Error == null && d.Verified), k + ": cloned to a smaller and a bigger disk at once");
             Detach(a); Detach(b); Detach(c); Attach(b); Check(b, k + ": smaller clone", 0); Detach(b); Attach(c); Check(c, k + ": bigger clone", 0);
 
-            var again = p.List().Single(); r = Go(p, new JobSpec { Mode = Mode.Write, File = img, To = { again }, Options = Opt(true, true) });
+            var again = p.List().Single(); r = Go(p, new JobSpec { Mode = Mode.Write, File = k.EndsWith("ntfs") || k.EndsWith("fat32") ? Path.Combine(dir, "sets", "three.stset") : img, To = { again }, Options = Opt(true, true) });
             Ok(r.Dests[0].Error == null && r.Dests[0].Grown, k + ": restored and stretched " + r.Dests[0].GrowNote); Check(c, k + ": stretched", 380); Detach(c); Attach(c); Check(c, k + ": stretched, plugged in again", 380);
             again = p.List().Single(); r = Go(p, new JobSpec { Mode = Mode.Write, File = img + ".stwin", Password = "pässword 1", To = { again }, Options = Opt(true, true) });
             Ok(r.Dests[0].Error == null && r.Dests[0].Grown, k + ": locked backup restored and stretched " + r.Dests[0].GrowNote); Check(c, k + ": from a locked backup", 380); Detach(c);
         }
         Tools(p, dir, b);
+        Pair(p, dir, a, b);
         string log = string.Concat(Directory.GetFiles(Log.Folder).OrderBy(x => x).Select(x => { using (var r = new StreamReader(new FileStream(x, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))) return r.ReadToEnd(); }).ToArray());
         Ok(!log.Contains("pässword") && log.Contains("couldn't be locked") && log.Contains("Running diskpart.exe") && log.Contains("Running dism.exe") && log.Contains("Job: Clone") && log.Contains("layout GPT") && log.Contains("Opened \\\\.\\PhysicalDrive"), "log covers jobs, tools and lock problems, and never passwords (" + log.Length + " characters)");
         var began = DateTime.Now.AddHours(-1); Log.WindowsEvents(began); string end = Log.Bundle("", 20000, 1); Ok(end.Contains("disk and USB events") || end.Contains("no disk or USB events"), "log includes Windows' own disk events"); Console.WriteLine(end.Substring(Math.Max(0, end.Length - 1500)));
@@ -149,7 +153,7 @@ static class Tests
     static void Browse(string img, string dir, string k)
     {
         string to = Path.Combine(dir, "out"); if (Directory.Exists(to)) Directory.Delete(to, true); Directory.CreateDirectory(to);
-        using (var s = new RawImageSource(img))
+        using (var s = ImageFile.Open(img, null, 0, 512))
         {
             var h = Cloner.ReadHead(s); var l = Layout.Parse(h, h.Length, 512, s.Length); var bad = new List<string>(); int n = 0;
             foreach (var x in l.Parts) { Volume v = null; try { v = Volume.Open(new DiskReader(s), x.Start, x.Length); } catch (VolumeException) { } if (v != null) n += Extractor.Save(v, v.List(v.Root).Where(e => !e.Name.StartsWith("System") && !e.Name.StartsWith("$")).ToList(), to, bad, null, CancellationToken.None); }
@@ -158,6 +162,26 @@ static class Tests
             using (var w = new BrowseForm("x.img", vols)) { w.Show(); for (int i = 0; i < 10; i++) { System.Windows.Forms.Application.DoEvents(); Thread.Sleep(20); } int rows = w.Controls.OfType<System.Windows.Forms.ListView>().Single().Items.Count; Ok(rows >= 3, k + ": backup window lists the files"); }
             Ok(n == 302 && bad.Count == 0 && File.ReadAllBytes(Path.Combine(to, "big.bin")).SequenceEqual(data) && File.ReadAllText(Path.Combine(to, @"folder\inner\file number 250.txt")) == "250", k + ": files opened from the backup (" + n + ")");
         }
+    }
+
+    static void Repeat(WindowsDrives p, UsbDrive from, string dir, string k)
+    {
+        string at = Path.Combine(dir, "sets"), one = Path.Combine(at, "one.stset"), two = Path.Combine(at, "two.stset"); if (Directory.Exists(at)) Directory.Delete(at, true); Directory.CreateDirectory(at); FileLists.Home = Path.Combine(dir, "lists"); Func<long> size = () => Directory.GetFiles(at, "*", SearchOption.AllDirectories).Sum(f => new FileInfo(f).Length);
+        var j = new JobSpec { Mode = Mode.Save, From = from, File = one, Changes = true, Options = Opt(true, false) }; var r = Go(p, j); long first = size(); Ok(r.Dests[0].Verified && j.Fresh > 20000000, k + ": first repeat backup saves everything (" + Text.Size(first) + ")");
+        File.WriteAllText(@"S:\new idea.txt", "new"); File.Delete(@"S:\folder\inner\file number 7.txt"); Thread.Sleep(500); j = new JobSpec { Mode = Mode.Save, From = from, File = two, Changes = true, Options = Opt(true, false) }; r = Go(p, j); Ok(r.Dests[0].Verified && size() - first < 9000000 && j.Same > 9000000, k + ": the second one only adds " + Text.Size(size() - first));
+        Browse(one, dir, k + " repeat backup"); int n; var bad = new List<string>(); var pr = new Progress<Progress>(); var c = CancellationToken.None; var l = FileLists.Search(new[] { at }, "IDEA txt", bad, pr, c, out n); var l7 = FileLists.Search(new[] { at }, "number 7.txt", bad, pr, c, out n).Where(x => x.Path.EndsWith("number 7.txt")).ToList(); Ok(n == 2 && bad.Count == 0 && l.Count == 1 && l[0].Backup == two && l7.Count == 1 && l7[0].Backup == one, k + ": files are found in the right backup"); if (l7.Count != 1 || l.Count != 1) foreach (var x in l.Concat(l7)) Console.WriteLine("  " + x.Path + " in " + x.Backup);
+        string to = Path.Combine(dir, "found"); if (Directory.Exists(to)) Directory.Delete(to, true); Directory.CreateDirectory(to); Ok(FileLists.Save(l7.Concat(l).ToList(), to, bad, pr, c) == 2 && File.ReadAllText(Path.Combine(to, "file number 7.txt")) == "7" && File.ReadAllText(Path.Combine(to, "new idea.txt")) == "new", k + ": found files are saved out of the backups");
+        File.Delete(FileListsPath()); string was = Directory.GetFiles(Path.Combine(at, Sets.Shared), "*.gz", SearchOption.AllDirectories).Length + ""; File.Delete(one); int gone = Sets.Prune(at); Ok(gone > 0 && gone < int.Parse(was), k + ": pieces only the old backup used are cleared out (" + gone + " of " + was + ")"); using (var s = new SetSource(two)) { var b = new byte[Sets.Piece]; for (long o = 0; o < s.Length; o += b.Length) s.Read(o, b, (int)Math.Min(b.Length, s.Length - o)); } Ok(true, k + ": the newer backup is still whole");
+        File.Delete(@"S:\new idea.txt"); File.WriteAllText(@"S:\folder\inner\file number 7.txt", "7"); Thread.Sleep(300);
+        Go(p, new JobSpec { Mode = Mode.Save, From = from, File = Path.Combine(at, "three.stset"), Changes = true, Options = Opt(true, false) });
+    }
+    static string FileListsPath() { return Directory.GetFiles(FileLists.Home).First(); }
+    static void Pair(WindowsDrives p, string dir, string a, string b)
+    {
+        Make(a, 100, "mbr", "exfat", "SOURCE", "S"); Make(b, 120, "mbr", "ntfs", "TARGET", "T"); foreach (var x in new[] { "S", "T" }) { Directory.CreateDirectory(x + @":\sub"); File.WriteAllText(x + @":\sub\same.txt", "same"); File.WriteAllText(x + @":\touched.txt", "same too"); File.WriteAllText(x + @":\sneaky.txt", x == "S" ? "aaaa" : "bbbb"); }
+        File.SetLastWriteTimeUtc(@"T:\touched.txt", new DateTime(2020, 1, 1)); var t = new DateTime(2021, 1, 1, 0, 0, 0, DateTimeKind.Utc); File.SetLastWriteTimeUtc(@"S:\sneaky.txt", t); File.SetLastWriteTimeUtc(@"T:\sneaky.txt", t); File.WriteAllText(@"S:\only one.txt", "1"); File.WriteAllText(@"T:\sub\only two.txt", "2"); int same; var bad = new List<string>();
+        var l = Compare.Run(@"S:\", @"T:\", false, bad, out same, null, CancellationToken.None); Ok(l.Count == 2 && l[0].Path == "only one.txt" && l[0].Kind == 0 && l[1].Path == @"sub\only two.txt" && l[1].Kind == 1 && same == 3 && bad.Count == 0, "two USBs compared: " + string.Join(", ", l.Select(x => x.Path).Concat(bad).ToArray()));
+        l = Compare.Run(@"S:\", @"T:\", true, bad, out same, null, CancellationToken.None); Ok(l.Count == 3 && l[0].Path == "sneaky.txt" && l[0].Kind == 2, "reading every file finds the one with the same size and date"); Detach(a); Detach(b);
     }
 
     static string Root(string vhd, string label)
@@ -253,12 +277,29 @@ static class Tests
         Exec.Run(tool, "a -ttar " + Exec.Q(at("t.tar")) + " " + Exec.Q(at("stuff")), null, null, c, out o); Exec.Run(tool, "a -tgzip " + Exec.Q(at("t.tar.gz")) + " " + Exec.Q(at("t.tar")), null, null, c, out o); s = go(new SqueezeJob { Files = { at("t.tar.gz") }, Mode = SqueezeMode.Extract }); Ok(s.Made == 1 && File.Exists(Path.Combine(s.Out[0], @"stuff\inner\ünï.txt")), "tar.gz extracts in one go");
         File.WriteAllText(at("broken.zip"), "not a zip"); s = Squeeze.Run(new SqueezeJob { Files = { at("broken.zip") }, Mode = SqueezeMode.Extract }, pr, c, null); Ok(s.Made == 0 && s.Bad.Count == 1 && !Directory.Exists(at("broken")), "a broken archive is explained and leaves nothing behind"); Ok(Directory.GetFiles(d, ".sticktwin-*").Length == 0, "no half-made files left");
 
+        // trim and join
+        string cut = Cutter.Trim(movie, 2, 7.5, true, pr, c); i = Squeeze.Probe(ff, cut, c); Ok(Path.GetFileName(cut) == "My film (trimmed).mp4" && Math.Abs(i.Seconds - 5.5) < 0.2 && i.Audio && i.Height == 720, "video trimmed exactly to " + i.Seconds + " s"); string quick = Cutter.Trim(movie, null, 6, false, pr, c); var iq = Squeeze.Probe(ff, quick, c); Ok(Math.Abs(iq.Seconds - 6) < 1 && iq.Audio, "video trimmed without re-encoding, " + iq.Seconds + " s");
+        bool asIs; string both2 = Cutter.Join(new List<string> { movie, movie }, pr, c, out asIs); Ok(asIs && Math.Abs(Squeeze.Probe(ff, both2, c).Seconds - 24) < 1, "two videos from one camera joined as they are"); Ff("-f lavfi -i testsrc=s=640x480:r=25:d=3 -c:v libx264 " + Exec.Q(at("it's other.mkv"))); string mix = Cutter.Join(new List<string> { cut, at("it's other.mkv") }, pr, c, out asIs); i = Squeeze.Probe(ff, mix, c); Ok(!asIs && Math.Abs(i.Seconds - 8.5) < 0.6 && i.Height == 720 && i.Audio, "two different videos joined, " + i.Seconds + " s"); Ok((Err(() => Cutter.Trim(movie, 50, null, false, pr, c)) ?? "").Contains("only 0:12 long"), "trimming past the end is explained");
+        Ok(Cutter.Time("1:23") == 83 && Cutter.Time("1:02:03.5") == 3723.5 && Cutter.Time("90") == 90 && Cutter.Time("") == null && Cutter.Time("1:75") == -1 && Cutter.Time("abc") == -1, "times are understood");
+        // PDF with one big picture in it
+        string pdf = at("big 100% é.pdf"); using (var bm = new System.Drawing.Bitmap(2400, 3200)) { var rn = new Random(3); var bd = bm.LockBits(new System.Drawing.Rectangle(0, 0, 2400, 3200), System.Drawing.Imaging.ImageLockMode.WriteOnly, System.Drawing.Imaging.PixelFormat.Format24bppRgb); var px = new byte[bd.Stride * 3200]; for (int n = 0; n < px.Length; n++) px[n] = (byte)(n / 9000 + rn.Next(90)); System.Runtime.InteropServices.Marshal.Copy(px, 0, bd.Scan0, px.Length); bm.UnlockBits(bd); var jm = new MemoryStream(); bm.Save(jm, System.Drawing.Imaging.ImageFormat.Jpeg); File.WriteAllBytes(pdf, MakePdf(jm.ToArray(), 2400, 3200)); }
+        long was = new FileInfo(pdf).Length; foreach (var qy in new[] { Quality.Balanced, Quality.Small }) { s = go(new SqueezeJob { Files = { pdf }, Quality = qy }); Ok(s.Made == 1 && s.After < was / 2 && s.Out[0].EndsWith(".pdf"), "PDF made smaller (" + qy + "): " + Text.Size(was) + " to " + Text.Size(s.After)); } s = go(new SqueezeJob { Files = { pdf }, Quality = Quality.Fit, TargetMB = 1 }); Ok(s.Made == 1 && s.After <= 1000000, "PDF fits 1 MB: " + Text.Size(s.After)); File.WriteAllText(at("bad.pdf"), "%PDF-1.4 nonsense"); s = go(new SqueezeJob { Files = { at("bad.pdf") } }); Ok(s.Made == 0, "a broken PDF is explained");
+        // the real app, watching a folder
+        string spot = at("watched"), wexe = Path.Combine(at("app"), "StickTwin.exe"); Directory.CreateDirectory(spot); Directory.CreateDirectory(at("app")); File.Copy(app, wexe); var ws = Settings.LoadFile(Path.Combine(at("app"), "StickTwin-settings.json")); ws.Watch = new Watch { Folder = spot, On = true }; ws.Save(); var wp = Process.Start(new ProcessStartInfo(wexe) { UseShellExecute = false }); Title(wp); File.Copy(at("photo.png"), Path.Combine(spot, "screen shot.png")); string small = Path.Combine(spot, @"Small\screen shot (small).jpg"); for (int w = 0; w < 90 && !File.Exists(small); w++) Thread.Sleep(500); Thread.Sleep(500);
+        Ok(File.Exists(small) && File.Exists(Path.Combine(spot, "screen shot.png")), "a picture dropped in the watched folder is made smaller by itself"); wp.Refresh(); PostMessage(wp.MainWindowHandle, 0x112, new IntPtr(0xF060), IntPtr.Zero); Thread.Sleep(1500); wp.Refresh(); Ok(!wp.HasExited, "with a watched folder, closing the window keeps it running"); if (!wp.HasExited) { wp.Kill(); wp.WaitForExit(5000); }
+
         string exe = Path.GetFullPath(app); ShellMenu.Set(exe, true); using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Classes\*\shell\StickTwin\shell\2zip\command")) Ok(ShellMenu.IsOn && (k.GetValue("") as string) == "\"" + exe + "\" --zip \"%1\"", "right-click menu added");
         // what Windows does with three selected files: three starts, one window, one zip
         string q = at("three"); Directory.CreateDirectory(q); var ps = new List<Process>(); for (int n = 1; n <= 3; n++) { File.WriteAllText(Path.Combine(q, n + ".txt"), "file " + n); ps.Add(Process.Start(new ProcessStartInfo(exe, "--zip \"" + Path.Combine(q, n + ".txt") + "\"") { UseShellExecute = false })); }
         string want = Path.Combine(q, "three.zip"); for (int w = 0; w < 120 && !File.Exists(want); w++) Thread.Sleep(500); Thread.Sleep(1000); foreach (var x in ps) x.Refresh(); var open = ps.Where(x => !x.HasExited).ToList(); int inside = 0; try { using (var z = System.IO.Compression.ZipFile.OpenRead(want)) inside = z.Entries.Count; } catch (Exception e) { Console.WriteLine("  " + e.Message); }
         Ok(inside == 3 && open.Count == 1 && open[0].MainWindowTitle.StartsWith("StickTwin – Compress"), "three right-clicked files become one zip in one window (" + inside + " files, " + open.Count + " window)"); foreach (var x in open) { x.CloseMainWindow(); if (!x.WaitForExit(10000)) x.Kill(); } foreach (var x in Process.GetProcessesByName("explorer")) { }
         ShellMenu.Set(exe, false); Ok(!ShellMenu.IsOn && Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Classes\SystemFileAssociations\.zip\shell\StickTwinExtract") == null, "right-click menu removed"); Directory.Delete(d, true);
+    }
+    static byte[] MakePdf(byte[] jpg, int w, int h)
+    {
+        var m = new MemoryStream(); var at = new List<long>(); Action<string> t = x => { var b = Encoding.GetEncoding(28591).GetBytes(x); m.Write(b, 0, b.Length); }; string draw = "q 595 0 0 842 0 0 cm /I Do Q"; t("%PDF-1.4\n");
+        at.Add(m.Length); t("1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n"); at.Add(m.Length); t("2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n"); at.Add(m.Length); t("3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Contents 4 0 R/Resources<</XObject<</I 5 0 R>>>>>>endobj\n"); at.Add(m.Length); t("4 0 obj<</Length " + draw.Length + ">>stream\n" + draw + "\nendstream endobj\n");
+        at.Add(m.Length); t("5 0 obj<</Type/XObject/Subtype/Image/Width " + w + "/Height " + h + "/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode/Length " + jpg.Length + ">>stream\n"); m.Write(jpg, 0, jpg.Length); t("\nendstream endobj\n"); long x0 = m.Length; t("xref\n0 6\n0000000000 65535 f \n" + string.Concat(at.Select(o => o.ToString("0000000000") + " 00000 n \n").ToArray()) + "trailer<</Size 6/Root 1 0 R>>\nstartxref\n" + x0 + "\n%%EOF\n"); return m.ToArray();
     }
     static void MultiBoot(WindowsDrives p, string dir, string v)
     {
@@ -388,6 +429,19 @@ static class Tests
         var e = Uninstaller.Force(edge, new RemovePlan(), pr, c); Console.WriteLine("  Edge: " + e.Head + " " + e.More); if (before != null) { Ok(File.ReadAllBytes(rules).SequenceEqual(before), "the Windows file that guards Edge is put back"); Console.WriteLine("  owner: " + File.GetAccessControl(rules).GetOwner(typeof(System.Security.Principal.NTAccount))); }
     }
 
+    static void Helper(string dir)
+    {
+        foreach (var x in new[] { "how do i get deleted photos back?|Recover files", "Is my USB fake?|Health test", "How do I make a Windows USB?|Get an OS", "Make a video small enough for Discord|Compress", "copy one stick to another|Clone", "cut a video|Video", "remove microsoft edge|Uninstall", "it failed, what now|Settings", "email a big pdf|Compress", "install macos on my imac|Get an OS", "which backup has my file|Find in backups", "my usb is not showing up in the list|Mount", "put several systems on one usb|Multi-boot", "can i lock my backup with a password|Back up" })
+        { string page, a = Stix.Offline(x.Split('|')[0], out page); Ok(page == x.Split('|')[1] && a.Length > 20, "Stix: " + x.Split('|')[0] + " -> " + page); }
+        string to; string none = Stix.Offline("what is the capital of peru", out to); Ok(to == null && none.Contains("don't have an answer"), "Stix says so when there's no answer"); Ok(Stix.Split("Open it. [page:clone] [page:Delete everything]", new[] { "Clone" }, out to) == "Open it." && to == "Clone", "Stix only links to real pages"); Ok(Voice.Spoken("Go to https://x.y/z now,\n10 MB “ISO”") == "Go to the link now, 10 megabytes eye ess oh", "answers are tidied before they're read out");
+    }
+    static void Speech()
+    {
+        var pr = new Progress<Progress>(); var c = CancellationToken.None; foreach (bool win in new[] { true, false })
+            try { if (!win) { Voice.Get(pr, c); Ok(Voice.Ready, "Stix's voice downloads and checks out"); } var t = Stopwatch.StartNew(); string w = Voice.Make("Hello! I'm Stix. Let's get your photos back.", win, c); var b = File.ReadAllBytes(w); var l = Voice.Loudness(b); File.Delete(w); Ok(l.Length > 30 && l.Length < 300 && l.Max() > 0.2 && l.Min() < 0.1, (win ? "Windows' voice" : "Stix's voice") + " speaks for " + l.Length / 20.0 + " s, made in " + t.Elapsed.TotalSeconds.ToString("0.0") + " s"); if (!win) { Voice.Remove(); Ok(!Voice.Ready, "Stix's voice can be removed"); } }
+            catch (Exception e) { if (win) Console.WriteLine("  no Windows voice here: " + e.Message); else Ok(false, "Stix's voice: " + e); }
+    }
+
     static void MacSite(string dir)
     {
         foreach (var which in new[] { "High Sierra", "Tahoe" }) try
@@ -404,7 +458,7 @@ static class Tests
         var l = new List<UsbDrive> { new UsbDrive { Number = 2, Name = "SanDisk Ultra", Size = 61530439680, Letters = "E:", Removable = true }, new UsbDrive { Number = 3, Name = "Kingston DataTraveler 3.0", Size = 61991813120, Letters = "F:", Removable = true }, new UsbDrive { Number = 4, Name = "Samsung BAR Plus", Size = 128320801792, Letters = "G:", Removable = true } };
         foreach (var dark in new[] { false, true })
         {
-            var s = Settings.LoadFile(Path.Combine(to, "none.json")); s.Dark = dark; s.Ai = true; s.History.Add(new HistoryItem { When = new DateTime(2026, 12, 25, 18, 30, 0), What = "Clone", Detail = "Done. The copy matches the original.", Ok = true }); s.History.Add(new HistoryItem { When = new DateTime(2026, 12, 25, 18, 10, 0), What = "Health test", Detail = "This USB isn't the size it claims", Ok = false });
+            var s = Settings.LoadFile(Path.Combine(to, "none.json")); s.Dark = dark; s.Ai = true; s.Stix = dark; s.History.Add(new HistoryItem { When = new DateTime(2026, 12, 25, 18, 30, 0), What = "Clone", Detail = "Done. The copy matches the original.", Ok = true }); s.History.Add(new HistoryItem { When = new DateTime(2026, 12, 25, 18, 10, 0), What = "Health test", Detail = "This USB isn't the size it claims", Ok = false });
             s.Auto.Add(new AutoBackup { Key = "x", Name = "SanDisk Ultra", Folder = @"D:\Backups", Last = new DateTime(2026, 12, 25, 18, 0, 0) });
             var f = new MainForm(new NoDrives(), s); f.StartPosition = System.Windows.Forms.FormStartPosition.Manual; f.Location = new System.Drawing.Point(10, 10); f.Show(); for (int i = 0; i < 20; i++) { System.Windows.Forms.Application.DoEvents(); Thread.Sleep(50); }
             f.TestFill(l);

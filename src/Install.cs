@@ -24,6 +24,9 @@ namespace StickTwin
             catch (Exception) { return false; }
         }
 
+        /// <summary>Whether Stix was ticked in the setup wizard.</summary>
+        public static bool WantsStix(string exe) { if (!IsInstalled(exe)) return false; try { using (var k = Registry.LocalMachine.OpenSubKey(Key)) return (k.GetValue("Stix") as int?) == 1; } catch (Exception) { return false; } }
+
         /// <summary>After an update from inside the app, keeps the version shown in Windows' app list right.</summary>
         public static void SyncVersion(string exe)
         {

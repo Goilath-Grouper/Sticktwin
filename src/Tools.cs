@@ -12,7 +12,7 @@ namespace StickTwin
     public class JobSpec
     {
         public Mode Mode; public UsbDrive From; public List<UsbDrive> To = new List<UsbDrive>();
-        public string File, Password; public bool Compress; public CloneOptions Options = new CloneOptions();
+        public string File, Password; public bool Compress, Changes; public long Fresh, Same; public CloneOptions Options = new CloneOptions();
     }
 
     public static class Job
@@ -24,12 +24,15 @@ namespace StickTwin
                 + "\n  used space only: " + q.UsedOnly + ", stretch: " + q.Grow + ", check: " + q.Verify + ", smaller file: " + j.Compress + ", locked: " + (j.Password != null));
             if (j.Mode == Mode.Save)
             {
-                if (!j.Compress && j.Password == null && !j.Options.UsedOnly) CheckRoom(j.File, j.From.Size);
+                if (!j.Changes && !j.Compress && j.Password == null && !j.Options.UsedOnly) CheckRoom(j.File, j.From.Size);
                 using (var src = p.OpenSource(j.From, out inUse))
-                using (var dst = new ImageTarget(j.File, j.Compress, j.Password))
+                using (ITarget dst = j.Changes ? new SetTarget(j.File) : (ITarget)new ImageTarget(j.File, j.Compress, j.Password))
                 {
-                    r = Cloner.Run(src, SourceInfo.Look(src, true, j.Options.UsedOnly), dst, j.Options, progress, cancel);
-                    dst.Keep(); r.InUse = inUse; return r;
+                    r = Cloner.Run(src, SourceInfo.Look(src, true, j.Options.UsedOnly), dst, j.Options, progress, cancel); var set = dst as SetTarget;
+                    if (set != null) { set.Keep(); j.Fresh = set.Fresh; j.Same = set.Same; Log.Info("Saved " + set.Fresh + " new bytes, " + set.Same + " were already saved"); } else ((ImageTarget)dst).Keep();
+                    // While the USB is still open, note which files are on it, so they can be searched for later. Locked backups keep theirs to themselves.
+                    if (j.Password == null && r.Dests[0].Error == null) try { if (progress != null) progress.Report(new Progress { Phase = "Noting the file names" }); FileLists.Save(j.File, FileLists.Walk(src, cancel)); } catch (OperationCanceledException) { } catch (Exception e) { Log.Error("The file names couldn't be noted", e); }
+                    r.InUse = inUse; return r;
                 }
             }
             ISource from; SourceInfo info;
@@ -40,7 +43,7 @@ namespace StickTwin
             }
             else
             {
-                bool raw = ImageFile.KindOf(j.File) == ImageKind.Raw; int ss = j.To[0].SectorSize;
+                var kind = ImageFile.KindOf(j.File); bool raw = kind == ImageKind.Raw || kind == ImageKind.Set; int ss = j.To[0].SectorSize;
                 long len = ImageFile.Measure(j.File, j.Password, progress, cancel);
                 if (!raw) using (var look = ImageFile.Open(j.File, j.Password, len, ss)) info = SourceInfo.Look(look, false, false);
                 else info = null;

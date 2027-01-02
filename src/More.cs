@@ -48,14 +48,14 @@ namespace StickTwin
             p.Missing = () => lostUsb.Checked ? lostDrive.Drive == null ? "Plug in the USB to search." : null : lostImage == null ? "Choose the backup to search." : null;
             p.Prepare = () =>
             {
-                var d = lostUsb.Checked ? lostDrive.Drive : null; string f = lostImage, pw = null, temp = null; bool all = deep.Checked; var kind = ImageKind.Raw;
+                var d = lostUsb.Checked ? lostDrive.Drive : null; string f = lostImage, pw = null; bool all = deep.Checked; var kind = ImageKind.Raw;
                 if (d == null) { if (!File.Exists(f)) { Tell("That file isn't there any more."); return null; } kind = ImageFile.KindOf(f); if (kind == ImageKind.Locked && (pw = Ask.Password(this, false)) == null) return null; }
                 return (pr, c) =>
                 {
+                    bool busy; var back = d == null ? new OpenBackup(f, pw, pr, c) : null;
                     try
                     {
-                        if (kind != ImageKind.Raw) { temp = Path.Combine(Path.GetTempPath(), "sticktwin-open-" + Guid.NewGuid().ToString("N") + ".img"); ImageFile.Measure(f, pw, pr, c, temp); }
-                        bool busy; using (ISource s = d != null ? drives.OpenSource(d, out busy) : new RawImageSource(temp ?? f))
+                        using (ISource s = d != null ? drives.OpenSource(d, out busy) : back.Source)
                         {
                             var raw = s as RawDisk; if (raw != null) raw.MaxBad = 200000; var got = new List<Lost>(); bool early = false;
                             try { Recovery.Scan(s, all, got, pr, c); } catch (OperationCanceledException) { if (got.Count == 0) throw; early = true; }
@@ -66,7 +66,7 @@ namespace StickTwin
                             return saved == 0 ? new Outcome { Head = "Found " + got.Count + " deleted files, none saved", Quiet = true } : new Outcome { Head = "Recovered " + saved + (saved == 1 ? " file" : " files"), More = "Check that they open before you use the USB again." };
                         }
                     }
-                    finally { if (temp != null) try { File.Delete(temp); } catch (IOException) { } }
+                    finally { if (back != null) back.Dispose(); }
                 };
             };
         }

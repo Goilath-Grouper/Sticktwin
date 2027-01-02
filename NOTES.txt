@@ -1,1 +1,1 @@
-Recover deleted files, uninstall stubborn programs (even Edge), macOS recovery USBs for Intel Macs, Joyride OS in the list, and “Explain with AI” when a job fails. The pages are now grouped in the sidebar.
+New: Stix, an optional helper with a voice. Also repeat backups that only save what changed, finding files in your backups, comparing two USBs, trimming and joining videos, smaller PDFs, and a watched folder that shrinks new files by itself.

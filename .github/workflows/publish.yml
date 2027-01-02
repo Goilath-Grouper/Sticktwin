@@ -15,7 +15,7 @@ concurrency: publish
 jobs:
   publish:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@v7
 
@@ -23,7 +23,7 @@ jobs:
         run: ./build.ps1
 
       - name: Test
-        timeout-minutes: 25
+        timeout-minutes: 45
         run: |
           ./out/Tests.exe "$PWD\out\StickTwin.exe" --disks --shots --net
           if ($LASTEXITCODE) { throw 'Tests failed.' }

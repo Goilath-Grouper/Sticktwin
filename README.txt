@@ -25,5 +25,12 @@ Before force removing a program, StickTwin saves its registry entry in
 C:\ProgramData\StickTwin uninstall backups. Double-click restore.reg there
 to put the entry back.
 
-Compressing uses FFmpeg (ffmpeg.org, GPL) and 7-Zip (7-zip.org, LGPL), downloaded
-from their official releases when you first need them.
+Backups made with "Only save what changed" share the folder "StickTwin pieces"
+next to them. Keep it, and copy it along if you move them.
+
+Stix, the optional helper, speaks with Piper (github.com/rhasspy/piper, MIT) and
+its public-domain voice "John", downloaded from their official pages when you add
+Stix. Your questions stay on your PC.
+
+Compressing uses FFmpeg (ffmpeg.org, GPL), 7-Zip (7-zip.org, LGPL) and, for PDFs,
+Ghostscript (ghostscript.com, AGPL), downloaded unchanged from their official releases when you first need them.

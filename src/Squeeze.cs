@@ -72,8 +72,10 @@ namespace StickTwin
         static readonly OsFile sevenSmall = new OsFile { Name = "7zr.exe", Url = "https://github.com/ip7z/7zip/releases/download/26.03/7zr.exe", Sha256 = "ad4c82fadcbdf93c03b4fc440f300509c7d60c5c2f4d183e35d9d70d6957037d" };
         static readonly OsFile sevenFull = new OsFile { Name = "7z-x64.exe", Url = "https://github.com/ip7z/7zip/releases/download/26.03/7z2603-x64.exe", Sha256 = "0859c524b8a63551848f0c246abddcb1d0b7b656b0fbfe879f8d85e61a9e6edd" };
 
+        static readonly OsFile ghost = new OsFile { Name = "gs10080w64.exe", Label = "the PDF tool (only once)", Url = "https://github.com/ArtifexSoftware/ghostpdl-downloads/releases/download/gs10080/gs10080w64.exe", Sha256 = "52a91b8bf09298788d7a57b9206127026c23eacd75405f0a131e26dc381dce50" };
+
         /// <summary>With administrator rights the tools live where only administrators can change them; otherwise in the person's own folder.</summary>
-        static string Home()
+        internal static string Home()
         {
             if (!Rights.Admin) { string d = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "StickTwin", "tools"); Directory.CreateDirectory(d); return d; }
             string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "StickTwinTools"); var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
@@ -96,6 +98,16 @@ namespace StickTwin
                 File.Move(exe + ".new", exe); File.Delete(zip); return exe;
             }
         }
+        public static string Ghost(IProgress<Progress> pr, CancellationToken c)
+        {
+            string seven = Seven(pr, c);
+            lock (gate)
+            {
+                string home = Home(), dir = Path.Combine(home, "ghostscript-10.08"), exe = Path.Combine(dir, "bin", "gswin64c.exe"), tmp = dir + ".new", o; if (File.Exists(exe)) return exe;
+                string got = Fetch(ghost, home, pr, c); pr.Report(new Progress { Phase = "Unpacking the PDF tool" }); if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
+                if (Exec.Run(seven, "x -y -o" + Exec.Q(tmp) + " " + Exec.Q(got), null, null, c, out o) != 0 || !File.Exists(Path.Combine(tmp, "bin", "gswin64c.exe"))) throw new CloneException("The PDF tool couldn't be unpacked."); if (Directory.Exists(dir)) Directory.Delete(dir, true); Directory.Move(tmp, dir); File.Delete(got); return exe;
+            }
+        }
         public static string Seven(IProgress<Progress> pr, CancellationToken c)
         {
             lock (gate)
@@ -114,7 +126,8 @@ namespace StickTwin
         public static readonly string[] Archives = { ".zip", ".7z", ".rar", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".zst", ".cab", ".iso" };
         static bool Is(string f, string[] l) { return l.Contains(Path.GetExtension(f).ToLowerInvariant()); }
         public static bool IsArchive(string f) { return File.Exists(f) && Is(f, Archives); }
-        public static bool IsMedia(string f) { return Is(f, video) || Is(f, photo) || Is(f, music); }
+        public static bool IsPdf(string f) { return Is(f, new[] { ".pdf" }); } public static bool IsVideo(string f) { return Is(f, video); } public static bool IsSong(string f) { return Is(f, music); }
+        public static bool IsMedia(string f) { return IsPdf(f) || Is(f, video) || Is(f, photo) || Is(f, music); }
 
         static string Inv(double d, string f = "0.###") { return d.ToString(f, CultureInfo.InvariantCulture); }
         public static string Free(string dir, string name, string ext) { string p = Path.Combine(dir, name + ext); for (int i = 2; File.Exists(p) || Directory.Exists(p); i++) p = Path.Combine(dir, name + " " + i + ext); return p; }
@@ -131,7 +144,7 @@ namespace StickTwin
                 foreach (var f in files) { if (Directory.Exists(f)) { r.Skipped.Add(Path.GetFileName(f) + " is a folder"); continue; } One(r, f, () => Unpack(j, f, r, pr, c, askPassword)); }
                 return r;
             }
-            var media = new List<string>(); foreach (var f in files) if (Directory.Exists(f)) media.AddRange(Directory.GetFiles(f, "*", SearchOption.AllDirectories).Where(IsMedia)); else if (IsMedia(f)) media.Add(f); else r.Skipped.Add(Path.GetFileName(f) + " isn't a video, photo or song. Use a zip for it");
+            var media = new List<string>(); foreach (var f in files) if (Directory.Exists(f)) media.AddRange(Directory.GetFiles(f, "*", SearchOption.AllDirectories).Where(IsMedia)); else if (IsMedia(f)) media.Add(f); else r.Skipped.Add(Path.GetFileName(f) + " isn't a video, photo, song or PDF. Use a zip for it");
             for (int i = 0; i < media.Count; i++)
             {
                 string f = media[i], note = media.Count > 1 ? " (" + (i + 1) + " of " + media.Count + ")" : "";
@@ -141,7 +154,7 @@ namespace StickTwin
                     string part = Path.Combine(dir, ".sticktwin-" + Guid.NewGuid().ToString("N"));
                     try
                     {
-                        string ext; if (Is(f, photo)) { pr.Report(new Progress { Phase = "Making " + Path.GetFileName(f) + " smaller" + note, Done = i, Total = media.Count, Plain = true }); ext = Photo(j, f, ref part, pr, c); } else ext = Media(j, f, ref part, note, pr, c);
+                        string ext; if (Is(f, photo)) { pr.Report(new Progress { Phase = "Making " + Path.GetFileName(f) + " smaller" + note, Done = i, Total = media.Count, Plain = true }); ext = Photo(j, f, ref part, pr, c); } else if (IsPdf(f)) ext = Pdf.Shrink(j, f, part, pr, c); else ext = Media(j, f, ref part, note, pr, c);
                         long a = new FileInfo(f).Length, b = new FileInfo(part).Length;
                         if (b >= a * 0.97) { r.Skipped.Add(Path.GetFileName(f) + " is already about as small as it gets"); return; }
                         made = Free(dir, name, ext); File.Move(part, made); try { File.SetLastWriteTime(made, File.GetLastWriteTime(f)); } catch (Exception) { }

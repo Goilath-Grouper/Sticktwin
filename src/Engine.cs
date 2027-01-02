@@ -322,7 +322,7 @@ namespace StickTwin
         }
     }
 
-    public enum ImageKind { Raw, Gz, Locked }
+    public enum ImageKind { Raw, Gz, Locked, Set }
 
     public static class ImageFile
     {
@@ -331,7 +331,7 @@ namespace StickTwin
             using (var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
                 var b = new byte[8]; int n = Streams.Fill(f, b, 8);
-                if (n == 8 && Encoding.ASCII.GetString(b) == LockStream.Magic) return ImageKind.Locked;
+                if (n == 8 && Encoding.ASCII.GetString(b) == LockStream.Magic) return ImageKind.Locked; if (n == 8 && Encoding.ASCII.GetString(b) == Sets.Magic) return ImageKind.Set;
                 return n >= 2 && b[0] == 0x1F && b[1] == 0x8B ? ImageKind.Gz : ImageKind.Raw;
             }
         }
@@ -353,7 +353,7 @@ namespace StickTwin
 
         public static ISource Open(string path, string password, long length, int sectorSize)
         {
-            return KindOf(path) == ImageKind.Raw ? (ISource)new RawImageSource(path, sectorSize) : new PackedSource(path, password, length, sectorSize);
+            var k = KindOf(path); return k == ImageKind.Set ? new SetSource(path, sectorSize) : k == ImageKind.Raw ? (ISource)new RawImageSource(path, sectorSize) : new PackedSource(path, password, length, sectorSize);
         }
 
         /// <summary>Finds the real size of an image. Packed ones are read right through, which also proves they are intact.
@@ -361,7 +361,7 @@ namespace StickTwin
         public static long Measure(string path, string password, IProgress<Progress> progress, CancellationToken cancel, string saveTo = null)
         {
             var kind = KindOf(path);
-            if (kind == ImageKind.Raw) return new FileInfo(path).Length;
+            if (kind == ImageKind.Raw) return new FileInfo(path).Length; if (kind == ImageKind.Set) using (var s = new SetSource(path)) return s.Length;
             var buf = new byte[1 << 20];
             long total = 0; uint isize = 0;
             var meter = new Meter("Checking the image file", progress);

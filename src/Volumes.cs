@@ -113,7 +113,7 @@ namespace StickTwin
         internal long Cluster; internal bool Contiguous; internal long Id;
     }
 
-    public abstract class Volume
+    public abstract partial class Volume
     {
         protected DiskReader R; public long Start, Length; public string Kind = "", Label = "";
         protected byte[] Boot; protected bool HeaderOnly;
@@ -169,7 +169,7 @@ namespace StickTwin
     }
 
     /// <summary>What FAT and exFAT share: a heap of clusters chained through a table.</summary>
-    public abstract class ChainVolume : Volume
+    public abstract partial class ChainVolume : Volume
     {
         public long FatAt, FatBytes, Heap, Clusters, RootCluster; public int Cluster, Sector; protected int EntrySize = 4;
         byte[] page; long pageAt = -1;
@@ -221,7 +221,7 @@ namespace StickTwin
         }
     }
 
-    public class Fat : ChainVolume
+    public partial class Fat : ChainVolume
     {
         public int Reserved, Copies; public long FatSectors, TotalSectors; int rootEntries; long rootAt;
         protected override void Parse()
@@ -290,7 +290,7 @@ namespace StickTwin
         }
     }
 
-    public class ExFat : ChainVolume
+    public partial class ExFat : ChainVolume
     {
         public long BitmapCluster, BitmapBytes, BitmapEntryAt; public int Copies;
         protected override void Parse()
@@ -347,7 +347,7 @@ namespace StickTwin
         // New files can have a valid length shorter than their size; the rest reads as whatever is there, as zeros in Windows. Rare enough to leave.
     }
 
-    public class Ntfs : Volume
+    public partial class Ntfs : Volume
     {
         int sector, cluster, record; long clusters; List<Run> mft; Dictionary<long, List<Entry>> tree; Dictionary<long, List<Attr>> data;
         struct Run { public long Lcn, Count; }     // Lcn -1: a hole that reads as zeros

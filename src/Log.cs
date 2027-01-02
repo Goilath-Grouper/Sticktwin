@@ -53,7 +53,7 @@ namespace StickTwin
         }
         public static void Stop() { lock (gate) { if (w == null) return; Put("INFO", End); try { w.Dispose(); } catch (Exception) { } w = null; } }
 
-        static string Clean(string s)
+        public static string Clean(string s)
         {
             if (home.Length > 3) s = Swap(s, home, "%USERPROFILE%");
             if (user.Length > 2) s = Swap(s, "\\" + user + "\\", "\\(user)\\");

@@ -71,11 +71,11 @@ namespace StickTwin
 
     public class Outcome { public string Head, More = ""; public bool Ok = true, Quiet; }
 
-    public class MainForm : Form
+    public partial class MainForm : Form
     {
         class Page
         {
-            public string Name; public Panel Body; public string Action;
+            public string Name, Section; public Panel Body; public string Action;
             public Func<string> Missing = () => null;                        // what is still needed, or null when ready
             public Func<Func<IProgress<Progress>, CancellationToken, Outcome>> Prepare;   // asks questions; null means the person said no
             public int Y = 96;
@@ -98,37 +98,32 @@ namespace StickTwin
             SuspendLayout();
             AutoScaleDimensions = new SizeF(96, 96); AutoScaleMode = AutoScaleMode.Dpi;
             Text = "StickTwin – USB cloner"; Font = new Font("Segoe UI", 9.75f);
-            ClientSize = new Size(812, 650); FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false; StartPosition = FormStartPosition.CenterScreen;
+            ClientSize = new Size(812, 668); FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false; StartPosition = FormStartPosition.CenterScreen;
             try { Icon = Icon.ExtractAssociatedIcon(exe); } catch (Exception) { }
 
-            var side = new Panel { Location = new Point(0, 0), Size = new Size(188, 650), Tag = "side" }; Controls.Add(side);
+            var side = new Panel { Location = new Point(0, 0), Size = new Size(188, 668), Tag = "side" }; Controls.Add(side);
             side.Controls.Add(new Label { Text = "StickTwin", Font = new Font(Font.FontFamily, 14f, FontStyle.Bold), Location = new Point(14, 14), Size = new Size(170, 32) });
-            update = new LinkLabel { Location = new Point(14, 590), Size = new Size(170, 48), LinkBehavior = LinkBehavior.HoverUnderline };
+            update = new LinkLabel { Location = new Point(14, 608), Size = new Size(170, 48), LinkBehavior = LinkBehavior.HoverUnderline };
             update.LinkClicked += (s, e) => { if (available != null) InstallUpdate(); else CheckForUpdate(true); }; side.Controls.Add(update);
 
-            BuildClone(); BuildSave(); BuildWrite(); BuildGet(); BuildMulti(); BuildMount(); BuildOpen(); BuildSqueeze(); BuildFormat(); BuildHealth(); BuildSpeed(); BuildAuto(); BuildHistory(); BuildSettings();
-            for (int i = 0; i < pages.Count; i++)
-            {
-                var p = pages[i];
-                var b = new Btn { Text = p.Name, Tag = "nav", Location = new Point(8, 54 + (squeeze != null ? 0 : i) * 37), Size = new Size(172, 35), Visible = squeeze == null || p.Name == "Compress", TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(6, 0, 0, 0) };
-                b.FlatStyle = FlatStyle.Flat; b.FlatAppearance.BorderSize = 0; b.Click += (s, e) => ShowPage(p); nav.Add(b); side.Controls.Add(b); Controls.Add(p.Body);
-            }
+            section = "USB"; BuildClone(); BuildSave(); BuildWrite(); BuildOpen(); BuildAuto(); BuildFormat(); BuildRecover(); BuildHealth(); BuildSpeed(); BuildMount();
+            section = "Systems"; BuildGet(); BuildMulti(); section = "Files"; BuildSqueeze(); section = "PC and settings"; BuildUninstall(); BuildHistory(); BuildSettings(); BuildNav(side);
             hint = new Label { Location = new Point(208, 506), Size = new Size(400, 46), Tag = "soft", TextAlign = ContentAlignment.MiddleLeft };
             start = new Btn { Location = new Point(632, 506), Size = new Size(160, 46), Font = new Font(Font.FontFamily, 11f, FontStyle.Bold) };
             start.Click += (s, e) => { if (running != null) AskCancel(); else Begin(); };
             bar = new Bar { Location = new Point(208, 562), Size = new Size(584, 10) };
             logLink = new Btn { Text = "Save log for Claude", Location = new Point(642, 577), Size = new Size(150, 28), TabStop = false };
-            logLink.Click += (s, e) => SaveLog();
+            logLink.Click += (s, e) => SaveLog(); explain = new Btn { Text = "Explain with AI", Location = new Point(642, 611), Size = new Size(150, 28), TabStop = false }; explain.Click += (s, e) => Explain();
             status = new Label { Location = new Point(206, 578), Size = new Size(434, 22), Font = new Font(Font, FontStyle.Bold), AutoEllipsis = true };
-            detail = new Label { Location = new Point(206, 606), Size = new Size(588, 42), Tag = "soft", AutoEllipsis = true };
-            Controls.AddRange(new Control[] { hint, start, bar, status, logLink, detail });
+            detail = new Label { Location = new Point(206, 606), Size = new Size(588, 58), Tag = "soft", AutoEllipsis = true };
+            Controls.AddRange(new Control[] { hint, start, bar, status, logLink, explain, detail });
 
             tray = new NotifyIcon { Text = "StickTwin", Icon = Icon, ContextMenuStrip = new ContextMenuStrip() };
             tray.ContextMenuStrip.Items.Add("Open StickTwin", null, (s, e) => Reveal()); tray.ContextMenuStrip.Items.Add("Exit", null, (s, e) => { exiting = true; Close(); });
             tray.DoubleClick += (s, e) => Reveal(); tray.BalloonTipClicked += (s, e) => Reveal();
 
             settle.Tick += (s, e) => { settle.Stop(); if (running == null && !updating) Reload(); };
-            ResumeLayout(false); PerformAutoScale(); FixRows();
+            ResumeLayout(false); PerformAutoScale(); FixRows(); PlaceNav();
             Paint_(); ShowUpdateLink(); ShowPage(squeeze != null ? pages.First(p => p.Name == "Compress") : pages[0]); if (squeeze != null) { Text = "StickTwin – Compress"; update.Visible = false; }
             FormClosing += OnClosingForm; FormClosed += (s, e) => { tray.Visible = false; tray.Dispose(); };
             AllowDrop = true;
@@ -154,7 +149,7 @@ namespace StickTwin
         // ---------------------------------------------------------------- building blocks
         Page NewPage(string name, string title, string about, string action)
         {
-            var p = new Page { Name = name, Action = action, Body = new Panel { Location = new Point(204, 12), Size = new Size(592, 490), Visible = false } };
+            var p = new Page { Name = name, Section = section, Action = action, Body = new Panel { Location = new Point(204, 12), Size = new Size(592, 490), Visible = false } };
             p.Body.Controls.Add(new Label { Text = title, Font = new Font(Font.FontFamily, 14f, FontStyle.Bold), Location = new Point(0, 0), Size = new Size(590, 32) });
             p.Body.Controls.Add(new Label { Text = about, Location = new Point(2, 34), Size = new Size(588, 44), Tag = "soft" });
             pages.Add(p); return p;
@@ -177,7 +172,7 @@ namespace StickTwin
         }
         CheckBox External(Page p) { var c = Check(p, "Also show external hard drives and SSDs"); externals.Add(c); c.CheckedChanged += (s, e) => { big = c.Checked; foreach (var x in externals) x.Checked = big; Fill(); }; return c; }
         readonly List<CheckBox> externals = new List<CheckBox>();
-        void FixRows() { float k = ClientSize.Width / 812f; foreach (var c in pickers) c.ItemHeight = (int)(22 * k); foreach (ColumnHeader c in history.Columns) c.Width = (int)(c.Width * k); }
+        void FixRows() { float k = ClientSize.Width / 812f; foreach (var c in pickers) c.ItemHeight = (int)(22 * k); foreach (ColumnHeader c in history.Columns) c.Width = (int)(c.Width * k); foreach (ColumnHeader c in apps.Columns) c.Width = (int)(c.Width * k); }
 
         static List<UsbDrive> Ticked(CheckedListBox l) { return l.CheckedItems.Cast<UsbDrive>().ToList(); }
         string NeedTargets(CheckedListBox l) { return l.Items.Count == 0 ? "Plug in the USB you want to copy to." : l.CheckedItems.Count == 0 ? "Tick the USB to copy to. You can tick more than one." : null; }
@@ -266,6 +261,15 @@ namespace StickTwin
                 };
             };
         }
+        Outcome MacUsb(OsChoice o, string dmg, List<UsbDrive> to, bool check, bool drop, string folder, IProgress<Progress> pr, CancellationToken c)
+        {
+            if (to.Count == 0) return new Outcome { Head = "Downloaded " + o.Name + " recovery", More = "Apple's signature on it is right. Saved as " + Path.GetFileName(dmg) + "." };
+            string part = Mac.Unpack(dmg, folder, pr, c); var bad = new List<string>();
+            try { foreach (var d in to) try { using (var t = drives.OpenTarget(d)) Mac.Write(t, part, o.Name, check, pr, c); } catch (CloneException e) { if (to.Count == 1) throw; Log.Error("Writing macOS", e); bad.Add(d + ": " + e.Message); } }
+            finally { try { Directory.Delete(Path.GetDirectoryName(part), true); } catch (Exception) { } }
+            if (drop) try { File.Delete(dmg); } catch (IOException) { }
+            return bad.Count > 0 ? new Outcome { Ok = false, Head = "Finished, with problems", More = string.Join("\n", bad.ToArray()) } : new Outcome { Head = "Done. Your " + o.Name + " USB is ready.", More = Mac.HowTo + " If Windows offers to format the USB, choose Cancel." };
+        }
         string OpenImage() { using (var d = new OpenFileDialog { Title = "Choose a file", Filter = "Backups and disk images|*.img;*.iso;*.stwin;*.bin;*.dd;*.raw;*.gz|All files|*.*" }) return d.ShowDialog(this) == DialogResult.OK ? d.FileName : null; }
 
         // ---- download a system and write it
@@ -288,13 +292,14 @@ namespace StickTwin
                     OpenPage(o); Say("Opened Microsoft's page in your browser", "Microsoft only gives out " + o.Name + " there. Choose the ISO download.", Theme.Ink); return null;
                 }
                 var to = only.Checked ? new List<UsbDrive>() : Ticked(getTo); bool drop = !keepIt.Checked, check = verify.Checked;
-                if (to.Count > 0 && (OnSameDrive(Path.Combine(folder, "x"), to) || !Erase(to, (o.Page != null ? "Nothing is erased until " + o.Name + " has finished downloading.\n\n" : "StickTwin will download " + o.Name + " first, then write it. Nothing is erased until the download is checked.\n\n")))) return null;
+                if (to.Count > 0 && (OnSameDrive(Path.Combine(folder, "x"), to) || !Erase(to, (o.Mac ? "This is Apple's recovery system for Intel Macs. It won't start a PC, or a Mac with an Apple chip (M1 or newer).\n\n" : "") + (o.Page != null ? "Nothing is erased until " + o.Name + " has finished downloading.\n\n" : "StickTwin will download " + o.Name + " first, then write it. Nothing is erased until the download is checked.\n\n")))) return null;
                 if (o.Page != null) return Windows(o, folder, to, check, drop);
                 return (pr, c) =>
                 {
                     pr.Report(new Progress { Phase = "Finding the newest " + o.Name }); var f = o.Find(); long size = Catalog.SizeOf(f);
                     foreach (var d in to) if (size > d.Size) throw new CloneException(o.Name + " needs " + StickTwin.Text.Size(size) + ", but " + d + " is too small. Nothing was erased.");
                     string iso = Catalog.Download(f, size, folder, pr, c);
+                    if (o.Mac) return MacUsb(o, iso, to, check, drop, folder, pr, c);
                     if (to.Count == 0) return new Outcome { Head = "Downloaded " + o.Name, More = "It matches the official fingerprint. Saved as " + f.Name + "." };
                     var j = new JobSpec { Mode = Mode.Write, File = iso, To = to, Options = new CloneOptions { Verify = check } }; var r = Copied(Job.Run(drives, j, pr, c), j, false);
                     if (r.Ok) { r.Head = "Done. Your " + o.Name + " USB is ready."; r.More = "Restart the PC with it plugged in and pick the USB from the boot menu (often F12, F11, F8 or Esc)."; if (drop) try { File.Delete(iso); } catch (IOException) { } }
@@ -345,7 +350,7 @@ namespace StickTwin
                 Do("Multi-boot", () => { x.File.Delete(); return new Outcome { Head = "Removed " + x.File.Name }; });
             });
             multiUpdate = SmallButton(p, "Update menu", 468, y + 38, 120, async () => { var d = multiDrive.Drive; Log.Click("Pressed: Update menu"); await RunJob("Multi-boot", (pr, c) => { drives.SetUpMultiboot(d, true, pr, c); return new Outcome { Head = "The boot menu is up to date", More = "Version " + Multi.Version + ". Your systems were kept." }; }); if (!IsDisposed) ShowMulti(); });
-            Head(p, "Systems to add"); y = p.Y; multiAdd = Add(p, new CheckedListBox { CheckOnClick = true, IntegralHeight = false, BorderStyle = BorderStyle.FixedSingle }, 118, 6, L, 450); multiAdd.Items.AddRange(Catalog.All.ToArray()); multiAdd.ItemCheck += (s, e) => BeginInvoke((Action)Sync);
+            Head(p, "Systems to add"); y = p.Y; multiAdd = Add(p, new CheckedListBox { CheckOnClick = true, IntegralHeight = false, BorderStyle = BorderStyle.FixedSingle }, 118, 6, L, 450); multiAdd.Items.AddRange(Catalog.All.Where(x => !x.Mac).ToArray()); multiAdd.ItemCheck += (s, e) => BeginInvoke((Action)Sync);
             SmallButton(p, "Add my ISOs", 468, y, 120, () =>
             {
                 using (var d = new OpenFileDialog { Title = "Choose ISO files", Filter = "ISO files|*.iso|All files|*.*", Multiselect = true }) if (d.ShowDialog(this) == DialogResult.OK)
@@ -717,11 +722,12 @@ namespace StickTwin
         void NavColours()
         {
             for (int i = 0; i < nav.Count; i++) { bool on = pages[i] == page; nav[i].BackColor = on ? Theme.Accent : Theme.Side; nav[i].ForeColor = on ? Color.White : Theme.Ink; }
+            foreach (var h in heads) { h.BackColor = Theme.Side; h.ForeColor = Theme.Soft; }
         }
         void ShowPage(Page p)
         {
             if (running != null || updating) return;
-            if (page != p) Log.Click("Opened page: " + p.Name); page = p; foreach (var x in pages) x.Body.Visible = x == p; NavColours();
+            if (page != p) Log.Click("Opened page: " + p.Name); page = p; openSection = p.Section; PlaceNav(); foreach (var x in pages) x.Body.Visible = x == p; NavColours(); if (p.Name == "Uninstall") LoadApps();
             if (p.Name == "History") ShowHistory();
             if (p.Name == "Multi-boot") ShowMulti();
             if (p.Name == "Mount") ShowMounts();
@@ -766,14 +772,18 @@ namespace StickTwin
         {
             if (page == null || start == null) return;
             bool busy = running != null || updating; string miss = page.Missing();
-            writeFile.Text = imageIn ?? "No file chosen"; saveFile.Text = imageOut ?? "No file chosen"; openLabel.Text = openFile ?? "No file chosen"; autoLabel.Text = autoFolder ?? "No folder chosen"; getLabel.Text = getFolder; mountIso.Enabled = !busy; autoAdd.Enabled = autoDrive.Drive != null && autoFolder != null;
-            hint.Text = updating ? "Updating StickTwin…" : busy ? "Leave the drives plugged in." : page.Action == null ? "" : miss ?? "Ready.";
+            writeFile.Text = imageIn ?? "No file chosen"; saveFile.Text = imageOut ?? "No file chosen"; openLabel.Text = openFile ?? "No file chosen"; lostFile.Text = lostImage ?? "No file chosen"; lostDrive.Enabled = lostUsb.Checked; autoLabel.Text = autoFolder ?? "No folder chosen"; getLabel.Text = getFolder; mountIso.Enabled = !busy; autoAdd.Enabled = autoDrive.Drive != null && autoFolder != null;
+            hint.Text = updating ? "Updating StickTwin…" : busy ? page.Section == "Files" || page.Name == "Uninstall" ? "Working…" : "Leave the drives plugged in." : page.Action == null ? "" : miss ?? "Ready.";
             page.Body.Enabled = !busy; update.Enabled = !busy; start.Visible = page.Action != null || running != null;
             start.Enabled = running != null || (!updating && miss == null); start.Text = running != null ? "Cancel" : page.Action;
             bool solid = !busy && miss == null; start.BackColor = solid ? Theme.Accent : Theme.Card; start.ForeColor = solid ? Color.White : Theme.Ink; start.FlatAppearance.BorderColor = solid ? Theme.Accent : Theme.Line;
         }
         /// <summary>Slides the button in and out of the window. A control that starts hidden wasn't always drawn when first shown.</summary>
-        void OfferLog(bool on) { logLink.Left = on ? bar.Right - logLink.Width : -5000; logLink.TabStop = on; if (on) { logLink.BringToFront(); logLink.Refresh(); } }
+        void OfferLog(bool on, bool failed = false)
+        {
+            bool ai = failed && settings.Ai && squeeze == null; explain.Left = ai ? bar.Right - explain.Width : -5000; explain.TabStop = ai; detail.Width = (ai ? explain.Left - 8 : bar.Right) - detail.Left; if (ai) { explain.BringToFront(); explain.Refresh(); }
+            logLink.Left = on ? bar.Right - logLink.Width : -5000; logLink.TabStop = on; if (on) { logLink.BringToFront(); logLink.Refresh(); }
+        }
         void Say(string s, string d, Color c) { OfferLog(false); status.Text = s; status.ForeColor = c; detail.Text = d; }
         void Tell(string s) { Log.Info("Told: " + s); MessageBox.Show(this, s, "StickTwin", MessageBoxButtons.OK, MessageBoxIcon.Information); }
         bool Yes(string s, string title) { bool y = MessageBox.Show(this, s, title, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes; Log.Click("Asked: " + title + " -> " + (y ? "yes" : "no")); return y; }
@@ -811,8 +821,8 @@ namespace StickTwin
         {
             if (page.Action == null || page.Missing() != null) return; Log.Click("Pressed: " + page.Action + " on " + page.Name);
             Func<IProgress<Progress>, CancellationToken, Outcome> work;
-            try { work = page.Prepare(); } catch (Exception e) { Log.Error("Couldn't start", e); Say("Couldn't start", e.Message, Theme.Danger); OfferLog(Log.On); return; }
-            if (work != null) { await RunJob(page.Name, work); if (!IsDisposed && page.Name == "Multi-boot") ShowMulti(); }
+            try { work = page.Prepare(); } catch (Exception e) { Log.Error("Couldn't start", e); Say("Couldn't start", e.Message, Theme.Danger); lastJob = page.Name; lastProblem = e.Message; OfferLog(Log.On, true); return; }
+            if (work != null) { await RunJob(page.Name, work); if (!IsDisposed && page.Name == "Multi-boot") ShowMulti(); if (!IsDisposed && page.Name == "Uninstall") LoadApps(); }
         }
 
         internal async Task RunJob(string what, Func<IProgress<Progress>, CancellationToken, Outcome> work)
@@ -822,7 +832,7 @@ namespace StickTwin
             var progress = new LoggedProgress(new Progress<Progress>(ShowProgress)); drives.KeepAwake(true); Outcome o; bool stopped = false;
             var began = DateTime.Now; Log.Info("----- " + what + " started -----");
             try { o = await Task.Run(() => work(progress, token)); }
-            catch (OperationCanceledException) { stopped = true; o = new Outcome { Ok = false, Head = "Cancelled", More = page.Name == "Back up" || what == "Auto backup" || what == "Compress" || what == "Speed test" || what == "Open a backup" ? what == "Compress" ? "Your original files weren't changed." : "Nothing on the USB changed." : "A USB being erased may be blank or incomplete. Use Format to fix it, or start again." }; }
+            catch (OperationCanceledException) { stopped = true; o = new Outcome { Ok = false, Head = "Cancelled", More = page.Name == "Back up" || what == "Auto backup" || what == "Compress" || what == "Speed test" || what == "Open a backup" || what == "Recover files" || what == "Uninstall" ? what == "Uninstall" ? "The program may be partly removed. Run it again to finish." : what == "Compress" ? "Your original files weren't changed." : "Nothing on the USB changed." : "A USB being erased may be blank or incomplete. Use Format to fix it, or start again." }; }
             catch (Exception e) { Log.Error(what + " failed", e); o = new Outcome { Ok = false, Head = "It didn't work", More = e.Message }; }
             Log.Info("----- " + what + " " + (stopped ? "cancelled" : o.Ok ? "finished" : "FAILED") + " after " + (int)(DateTime.Now - began).TotalSeconds + " s -----\n" + o.Head + "\n" + o.More);
             if (!o.Ok && !stopped) await Task.Run(() => Log.WindowsEvents(began));
@@ -830,7 +840,7 @@ namespace StickTwin
             if (IsDisposed) return;
             if (!o.Quiet) settings.Note(what, o.Head + (o.More == "" ? "" : " " + o.More.Replace("\n", " ")), o.Ok);
             if (closeWhenDone) { exiting = true; Close(); return; }
-            if (squeeze == null) { settle.Stop(); settle.Start(); } Sync(); bar.Value = o.Ok && !o.Quiet ? 1 : 0; Say(o.Head, o.More, o.Ok ? Theme.Good : stopped ? Theme.Ink : Theme.Danger); OfferLog(!o.Ok && !stopped && Log.On);
+            if (squeeze == null) { settle.Stop(); settle.Start(); } Sync(); bar.Value = o.Ok && !o.Quiet ? 1 : 0; Say(o.Head, o.More, o.Ok ? Theme.Good : stopped ? Theme.Ink : Theme.Danger); lastJob = what; lastProblem = o.Head + ". " + o.More; OfferLog(!o.Ok && !stopped && Log.On, !o.Ok && !stopped);
             if (!settings.Quiet && !o.Quiet && !stopped)
             {
                 (o.Ok ? System.Media.SystemSounds.Asterisk : System.Media.SystemSounds.Hand).Play();
@@ -903,8 +913,9 @@ namespace StickTwin
 
         // ---------------------------------------------------------------- for the tests
         internal static void Testing() { test = true; }
+        internal string TestName(int i) { return pages[i].Name; }
         internal int PageCount { get { return pages.Count; } }
         internal void TestPage(int i) { ShowPage(pages[i]); }
-        internal void TestFill(List<UsbDrive> d) { found = d; Fill(); if (cloneTo.Items.Count > 0) cloneTo.SetItemChecked(0, true); imageOut = @"D:\Backups\usb-backup.img.gz"; speedText.Text = Speed(new SpeedResult { Read = 142e6, Write = 61e6, SmallRead = 9.1e6, SmallWrite = 2.3e6 }); Sync(); }
+        internal void TestFill(List<UsbDrive> d) { installed = new[] { "7-Zip|26.03|Igor Pavlov", "Discord|1.0.9200|Discord Inc.", "Microsoft Edge|143.0.1|Microsoft Corporation", "Steam|2.10|Valve Corporation" }.Select(x => x.Split(new[] { '|' })).Select(x => new InstalledApp { Name = x[0], Version = x[1], Publisher = x[2], Key = x[0] }).ToList(); ShowApps(); found = d; Fill(); if (cloneTo.Items.Count > 0) cloneTo.SetItemChecked(0, true); imageOut = @"D:\Backups\usb-backup.img.gz"; speedText.Text = Speed(new SpeedResult { Read = 142e6, Write = 61e6, SmallRead = 9.1e6, SmallWrite = 2.3e6 }); Sync(); }
     }
 }

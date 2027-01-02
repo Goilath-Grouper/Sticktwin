@@ -13,11 +13,15 @@ using System.Threading;
 
 namespace StickTwin
 {
-    public class OsFile { public string Url, Name, Sha256; }
+    public class OsFile
+    {
+        public string Url, Name, Sha256, Cookie; public List<OsFile> Parts; public long Size;        // Parts: GitHub only takes files up to 2 GB, so a big one comes in pieces
+        public Func<string, IProgress<Progress>, CancellationToken, bool> Check;                     // used instead of a fingerprint when a site signs its files another way
+    }
 
     public class OsChoice
     {
-        public string Name, About, Page; public Func<OsFile> Find;      // Page: opened in the browser instead, when a site doesn't allow direct downloads
+        public string Name, About, Page; public bool Mac; public Func<OsFile> Find;      // Page: opened in the browser instead, when a site doesn't allow direct downloads
         public override string ToString() { return Name + " – " + About; }
     }
 
@@ -43,9 +47,43 @@ namespace StickTwin
             Sums("Kali Linux", "security testing", () => "https://cdimage.kali.org/current/SHA256SUMS", @"kali-linux-[\d.]+\w*-installer-amd64\.iso"),
             Sums("AlmaLinux", "for servers, like Red Hat", () => "https://repo.almalinux.org/almalinux/10/isos/x86_64/CHECKSUM", @"AlmaLinux-10\.\d+-x86_64-minimal\.iso"),
             Sums("Rocky Linux", "for servers, like Red Hat", () => "https://download.rockylinux.org/pub/rocky/10/isos/x86_64/CHECKSUM", @"Rocky-10\.\d+-x86_64-minimal\.iso"),
+            new OsChoice { Name = "Joyride OS", About = "your own system", Find = () => Joyride(Json<List<Post>>("https://api.github.com/repos/Goilath-Grouper/Sticktwin/releases?per_page=100")) },
             new OsChoice { Name = "Windows 11", About = "downloaded from Microsoft's page", Page = "https://www.microsoft.com/software-download/windows11" },
             new OsChoice { Name = "Windows 10", About = "for older PCs, no longer gets free security updates", Page = "https://www.microsoft.com/software-download/windows10ISO" },
-        };
+        }.Concat(Mac.All).ToList();
+
+        // ---- Joyride OS, posted beside StickTwin itself
+        [DataContract] public class Post { [DataMember] public string tag_name; [DataMember] public bool draft; [DataMember] public List<Asset> assets; }
+        [DataContract] public class Asset { [DataMember] public string name, digest, browser_download_url; [DataMember] public long size; }
+        /// <summary>The newest Joyride that is all there: one ISO, or every numbered piece of it.</summary>
+        public static OsFile Joyride(List<Post> posts)
+        {
+            string gap = null;
+            foreach (var p in posts.Where(x => !x.draft && x.assets != null && Regex.IsMatch(x.tag_name ?? "", @"^joyride-\d+(\.\d+){1,3}$")).OrderByDescending(x => new Version(x.tag_name.Substring(8))))
+            {
+                string v = p.tag_name.Substring(8); Func<Asset, string, OsFile> made = (a, n) => { Uri u; string h = a.digest ?? ""; if (!Uri.TryCreate(a.browser_download_url, UriKind.Absolute, out u) || u.Scheme != "https" || u.Host != "github.com" || !Regex.IsMatch(h, "^sha256:[0-9a-fA-F]{64}$") || a.size <= 0) throw Changed(); return new OsFile { Url = a.browser_download_url, Name = n, Sha256 = h.Substring(7), Size = a.size }; };
+                var iso = p.assets.FirstOrDefault(a => a.name != null && a.name.EndsWith(".iso", StringComparison.OrdinalIgnoreCase)); string name = "joyride-" + v + ".iso"; if (iso != null) return made(iso, name);
+                var bits = p.assets.Select(a => new { a, m = Regex.Match(a.name ?? "", @"^joyride-part(\d{1,2})\.bin$") }).Where(x => x.m.Success).Select(x => new { x.a, n = int.Parse(x.m.Groups[1].Value) }).OrderBy(x => x.n).ToList(); if (bits.Count == 0) continue;
+                int miss = Enumerable.Range(1, bits.Last().n).FirstOrDefault(i => bits.All(x => x.n != i)); if (miss > 0) { gap = gap ?? "Joyride OS " + v + " isn't all there yet: joyride-part" + miss + ".bin is missing from its page on GitHub. Upload it there and try again."; continue; }
+                return new OsFile { Name = name, Url = bits[0].a.browser_download_url, Size = bits.Sum(x => x.a.size), Parts = bits.Select(x => made(x.a, name + ".part" + x.n)).ToList() };
+            }
+            throw new CloneException(gap ?? "Joyride OS hasn't been posted yet.");
+        }
+        static string Join(OsFile f, string folder, IProgress<Progress> progress, CancellationToken cancel)
+        {
+            string to = Path.Combine(folder, f.Name), made = to + ".joining"; if (File.Exists(to) && new FileInfo(to).Length == f.Size) { Log.Info("Already downloaded: " + to); return to; }
+            var l = new List<string>(); foreach (var p in f.Parts) l.Add(Download(p, p.Size, folder, progress, cancel));
+            var m = new Meter("Joining the pieces", progress); var b = new byte[1 << 20]; long done = 0; bool ok = false;
+            try
+            {
+                using (var o = File.Create(made)) foreach (var x in l) using (var s = File.OpenRead(x)) { int n; while ((n = s.Read(b, 0, b.Length)) > 0) { cancel.ThrowIfCancellationRequested(); o.Write(b, 0, n); done += n; m.Report(done, f.Size); } }
+                // the disc says how long it should be, so a missing last piece shows up here
+                using (var s = File.OpenRead(made)) { s.Position = 32768; if (s.Read(b, 0, 2048) != 2048 || Encoding.ASCII.GetString(b, 1, 5) != "CD001" || BitConverter.ToUInt32(b, 80) * 2048L > s.Length) throw new CloneException("The pieces don't make a whole disc. One may be missing from the download page."); }
+                File.Delete(to); File.Move(made, to); ok = true;
+            }
+            finally { if (!ok) try { File.Delete(made); } catch (IOException) { } }
+            foreach (var x in l) try { File.Delete(x); } catch (IOException) { } return to;
+        }
 
         static OsChoice Sums(string name, string about, Func<string> sums, string file) { return new OsChoice { Name = name, About = about, Find = () => { string u = sums(); return FromSums(Read(u), u, file); } }; }
         static OsChoice Fedora(string name, string about, string sub)
@@ -112,6 +150,8 @@ namespace StickTwin
             ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
             var r = (HttpWebRequest)WebRequest.Create(url); r.UserAgent = "StickTwin/" + Updater.Current; r.Timeout = 30000; r.ReadWriteTimeout = 60000; return r;
         }
+        static void Tell(HttpWebRequest q, OsFile f) { if (f.Cookie != null) { q.Headers["Cookie"] = f.Cookie; q.UserAgent = "InternetRecovery/1.0"; } }
+        static bool Right(OsFile f, string file, IProgress<Progress> progress, CancellationToken cancel) { return f.Check != null ? f.Check(file, progress, cancel) : Hash(file, progress, cancel).Equals(f.Sha256, StringComparison.OrdinalIgnoreCase); }
         static string Read(string url)
         {
             try { using (var r = Ask(url).GetResponse()) using (var s = new StreamReader(r.GetResponseStream(), Encoding.UTF8)) { string t = s.ReadToEnd(); Log.Info("Read " + url + ", " + t.Length + " characters"); return t; } }
@@ -133,7 +173,8 @@ namespace StickTwin
         }
         public static long SizeOf(OsFile f)
         {
-            try { var q = Ask(f.Url); q.AddRange(0, 0); using (var r = (HttpWebResponse)q.GetResponse()) { string c = r.Headers["Content-Range"]; long n; if (c != null && long.TryParse(c.Substring(c.LastIndexOf('/') + 1), out n)) return n; q.Abort(); return r.ContentLength; } }
+            if (f.Size > 0) return f.Size;
+            try { var q = Ask(f.Url); Tell(q, f); q.AddRange(0, 0); using (var r = (HttpWebResponse)q.GetResponse()) { string c = r.Headers["Content-Range"]; long n; if (c != null && long.TryParse(c.Substring(c.LastIndexOf('/') + 1), out n)) return n; q.Abort(); return r.ContentLength; } }
             catch (WebException e) { Log.Error("Couldn't reach " + f.Url, e); throw new CloneException("The download isn't available right now. Try again later.", e); }
         }
 
@@ -150,8 +191,8 @@ namespace StickTwin
         /// <summary>Downloads into a folder. Picks up where a stopped download left off, and only keeps a file whose fingerprint matches the official one.</summary>
         public static string Download(OsFile f, long size, string folder, IProgress<Progress> progress, CancellationToken cancel, int pause = 3000)
         {
-            Directory.CreateDirectory(folder); string to = Path.Combine(folder, f.Name), part = to + ".partial";
-            if (File.Exists(to)) { if (Hash(to, progress, cancel).Equals(f.Sha256, StringComparison.OrdinalIgnoreCase)) { Log.Info("Already downloaded: " + to); return to; } File.Delete(to); }
+            Directory.CreateDirectory(folder); if (f.Parts != null) return Join(f, folder, progress, cancel); string to = Path.Combine(folder, f.Name), part = to + ".partial";
+            if (File.Exists(to)) { if (Right(f, to, progress, cancel)) { Log.Info("Already downloaded: " + to); return to; } File.Delete(to); }
             long have = File.Exists(part) ? new FileInfo(part).Length : 0; if (size > 0 && have > size) { File.Delete(part); have = 0; }
             string root = Path.GetPathRoot(Path.GetFullPath(folder));
             if (size > 0 && !root.StartsWith(@"\\")) try { long free = new DriveInfo(root).AvailableFreeSpace; if (free < size - have + (100 << 20)) throw new CloneException("Not enough room for the download. It needs " + Text.Size(size - have) + " and " + root + " has " + Text.Size(free) + " free."); } catch (ArgumentException) { }
@@ -161,7 +202,7 @@ namespace StickTwin
                 cancel.ThrowIfCancellationRequested(); long before = have;
                 try
                 {
-                    var q = Ask(f.Url); if (have > 0) q.AddRange(have);
+                    var q = Ask(f.Url); Tell(q, f); if (have > 0) q.AddRange(have);
                     using (cancel.Register(q.Abort)) using (var r = (HttpWebResponse)q.GetResponse()) using (var s = r.GetResponseStream())
                     {
                         if (have > 0 && r.StatusCode != HttpStatusCode.PartialContent) have = 0;
@@ -181,7 +222,7 @@ namespace StickTwin
                     if (cancel.WaitHandle.WaitOne(pause)) cancel.ThrowIfCancellationRequested();
                 }
             }
-            if (!Hash(part, progress, cancel).Equals(f.Sha256, StringComparison.OrdinalIgnoreCase)) { File.Delete(part); throw new CloneException("The download doesn't match the official fingerprint, so it was deleted. Nothing was written. Try again."); }
+            if (!Right(f, part, progress, cancel)) { File.Delete(part); throw new CloneException("The download doesn't match the official fingerprint, so it was deleted. Nothing was written. Try again."); }
             File.Move(part, to); return to;
         }
     }

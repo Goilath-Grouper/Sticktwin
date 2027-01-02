@@ -4,6 +4,8 @@ using StickTwin;
 
 static class Tests
 {
+    /// <summary>Closing with the X, which Windows tells apart from a program asking.</summary>
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, int m, IntPtr a, IntPtr b);
     static int fails;
     static void Ok(bool b, string n) { Console.WriteLine((b ? "PASS " : "FAIL ") + n); if (!b) fails++; }
     static string Err(Action a) { try { a(); return null; } catch (Exception e) { return e.Message; } }
@@ -284,7 +286,7 @@ static class Tests
         long was = new FileInfo(pdf).Length; foreach (var qy in new[] { Quality.Balanced, Quality.Small }) { s = go(new SqueezeJob { Files = { pdf }, Quality = qy }); Ok(s.Made == 1 && s.After < was / 2 && s.Out[0].EndsWith(".pdf"), "PDF made smaller (" + qy + "): " + Text.Size(was) + " to " + Text.Size(s.After)); } s = go(new SqueezeJob { Files = { pdf }, Quality = Quality.Fit, TargetMB = 1 }); Ok(s.Made == 1 && s.After <= 1000000, "PDF fits 1 MB: " + Text.Size(s.After)); File.WriteAllText(at("bad.pdf"), "%PDF-1.4 nonsense"); s = go(new SqueezeJob { Files = { at("bad.pdf") } }); Ok(s.Made == 0, "a broken PDF is explained");
         // the real app, watching a folder
         string spot = at("watched"), wexe = Path.Combine(at("app"), "StickTwin.exe"); Directory.CreateDirectory(spot); Directory.CreateDirectory(at("app")); File.Copy(app, wexe); var ws = Settings.LoadFile(Path.Combine(at("app"), "StickTwin-settings.json")); ws.Watch = new Watch { Folder = spot, On = true }; ws.Save(); var wp = Process.Start(new ProcessStartInfo(wexe) { UseShellExecute = false }); Title(wp); File.Copy(at("photo.png"), Path.Combine(spot, "screen shot.png")); string small = Path.Combine(spot, @"Small\screen shot (small).jpg"); for (int w = 0; w < 90 && !File.Exists(small); w++) Thread.Sleep(500); Thread.Sleep(500);
-        Ok(File.Exists(small) && File.Exists(Path.Combine(spot, "screen shot.png")), "a picture dropped in the watched folder is made smaller by itself"); wp.CloseMainWindow(); Thread.Sleep(1500); wp.Refresh(); Ok(!wp.HasExited, "with a watched folder, closing the window keeps it running"); wp.Kill(); wp.WaitForExit(5000);
+        Ok(File.Exists(small) && File.Exists(Path.Combine(spot, "screen shot.png")), "a picture dropped in the watched folder is made smaller by itself"); wp.Refresh(); PostMessage(wp.MainWindowHandle, 0x112, new IntPtr(0xF060), IntPtr.Zero); Thread.Sleep(1500); wp.Refresh(); Ok(!wp.HasExited, "with a watched folder, closing the window keeps it running"); if (!wp.HasExited) { wp.Kill(); wp.WaitForExit(5000); }
 
         string exe = Path.GetFullPath(app); ShellMenu.Set(exe, true); using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Classes\*\shell\StickTwin\shell\2zip\command")) Ok(ShellMenu.IsOn && (k.GetValue("") as string) == "\"" + exe + "\" --zip \"%1\"", "right-click menu added");
         // what Windows does with three selected files: three starts, one window, one zip

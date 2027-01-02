@@ -17,14 +17,18 @@ namespace StickTwin
     [DataContract]
     public class AutoBackup
     {
-        [DataMember] public string Key, Name, Folder; [DataMember] public int Keep = 3; [DataMember] public DateTime Last;
+        [DataMember] public string Key, Name, Folder; [DataMember] public int Keep = 3; [DataMember] public bool Changes; [DataMember] public DateTime Last;
         [DataMember] public List<string> Files = new List<string>();     // only files made by this rule are ever cleaned up
     }
+
+    /// <summary>A folder whose new videos, photos, music and PDFs are made smaller by themselves.</summary>
+    [DataContract]
+    public class Watch { [DataMember] public string Folder, Out; [DataMember] public bool On, H265, Gpu; [DataMember] public int Quality = 1, Height; [DataMember] public List<string> Done = new List<string>(); }
 
     [DataContract]
     public class Settings
     {
-        [DataMember] public bool? Dark; [DataMember] public bool Quiet; [DataMember] public bool ToldTray; [DataMember] public bool NoLog; [DataMember] public bool Ai; [DataMember] public string AiServer; internal bool LookOnly;
+        [DataMember] public bool? Dark; [DataMember] public bool Quiet; [DataMember] public bool ToldTray; [DataMember] public bool NoLog; [DataMember] public bool Ai; [DataMember] public string AiServer; [DataMember] public string FindIn; [DataMember] public Watch Watch; internal bool LookOnly; public string Home { get { return Path.GetDirectoryName(file); } }
         [DataMember] public List<HistoryItem> History = new List<HistoryItem>();
         [DataMember] public List<AutoBackup> Auto = new List<AutoBackup>();
         string file;
@@ -43,6 +47,7 @@ namespace StickTwin
             s.History = (s.History ?? new List<HistoryItem>()).Where(h => h != null).ToList();
             s.Auto = (s.Auto ?? new List<AutoBackup>()).Where(a => a != null && a.Key != null && a.Folder != null).ToList();
             foreach (var a in s.Auto) { a.Files = a.Files ?? new List<string>(); a.Keep = Math.Max(1, a.Keep); }
+            if (s.Watch != null) { s.Watch.Done = s.Watch.Done ?? new List<string>(); if (s.Watch.Folder == null) s.Watch = null; }
             return s;
         }
         public void Save()
@@ -78,7 +83,7 @@ namespace StickTwin
         {
             var bad = Path.GetInvalidFileNameChars();
             string n = new string(a.Name.Where(c => !bad.Contains(c)).ToArray()).Trim(), p; int k = 1;
-            do p = Path.Combine(a.Folder, (n == "" ? "USB" : n) + " " + now.ToString("yyyy-MM-dd HH.mm") + (k++ > 1 ? " (" + (k - 1) + ")" : "") + ".img.gz"); while (File.Exists(p));
+            do p = Path.Combine(a.Folder, (n == "" ? "USB" : n) + " " + now.ToString("yyyy-MM-dd HH.mm") + (k++ > 1 ? " (" + (k - 1) + ")" : "") + (a.Changes ? Sets.Ext : ".img.gz")); while (File.Exists(p));
             return p;
         }
         /// <summary>Plugging it in backs it up. At start-up, a stick that was simply left in is only done again after 12 hours.</summary>
@@ -87,6 +92,7 @@ namespace StickTwin
         {
             a.Last = now; a.Files.Add(file);
             while (a.Files.Count > a.Keep) { try { File.Delete(a.Files[0]); } catch (Exception) { } a.Files.RemoveAt(0); }
+            if (a.Changes) try { Sets.Prune(a.Folder); } catch (Exception e) { Log.Error("Old backup pieces couldn't be cleared out", e); }
         }
     }
 

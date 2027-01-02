@@ -58,7 +58,7 @@ namespace StickTwin
                 string exe = Application.ExecutablePath;
                 Updater.CleanUp(exe); Install.SyncVersion(exe);
                 try { foreach (var f in Directory.GetFiles(Path.GetTempPath(), "sticktwin-open-*.img")) File.Delete(f); } catch (Exception) { }
-                var settings = Settings.Load(exe); Watch(exe, args, settings); ShellMenu.Follow(exe);
+                var settings = Settings.Load(exe); FileLists.Home = Path.Combine(settings.Home, "StickTwin file lists"); Watch(exe, args, settings); ShellMenu.Follow(exe);
                 using (var form = new MainForm(new WindowsDrives(), settings, tray))
                 {
                     var wait = ThreadPool.RegisterWaitForSingleObject(show, (s, t) => { try { form.BeginInvoke((Action)form.Reveal); } catch (InvalidOperationException) { } }, null, -1, false);
@@ -106,8 +106,8 @@ namespace StickTwin
             update = new LinkLabel { Location = new Point(14, 608), Size = new Size(170, 48), LinkBehavior = LinkBehavior.HoverUnderline };
             update.LinkClicked += (s, e) => { if (available != null) InstallUpdate(); else CheckForUpdate(true); }; side.Controls.Add(update);
 
-            section = "USB"; BuildClone(); BuildSave(); BuildWrite(); BuildOpen(); BuildAuto(); BuildFormat(); BuildRecover(); BuildHealth(); BuildSpeed(); BuildMount();
-            section = "Systems"; BuildGet(); BuildMulti(); section = "Files"; BuildSqueeze(); section = "PC and settings"; BuildUninstall(); BuildHistory(); BuildSettings(); BuildNav(side);
+            section = "USB"; BuildClone(); BuildSave(); BuildWrite(); BuildOpen(); BuildAuto(); BuildFormat(); BuildRecover(); BuildHealth(); BuildSpeed(); BuildCompare(); BuildMount();
+            section = "Systems"; BuildGet(); BuildMulti(); section = "Files"; BuildSqueeze(); BuildVideo(); BuildWatch(); BuildFind(); section = "PC and settings"; BuildUninstall(); BuildHistory(); BuildSettings(); BuildNav(side);
             hint = new Label { Location = new Point(208, 506), Size = new Size(400, 46), Tag = "soft", TextAlign = ContentAlignment.MiddleLeft };
             start = new Btn { Location = new Point(632, 506), Size = new Size(160, 46), Font = new Font(Font.FontFamily, 11f, FontStyle.Bold) };
             start.Click += (s, e) => { if (running != null) AskCancel(); else Begin(); };
@@ -140,11 +140,11 @@ namespace StickTwin
         {
             base.OnHandleCreated(e); Theme.TitleBar(this);
             if (ready) return; ready = true;
-            BeginInvoke((Action)(() => { if (squeeze != null) { StartSqueeze(); return; } TrayState(); Reload(); CheckForUpdate(false); }));
+            BeginInvoke((Action)(() => { if (squeeze != null) { StartSqueeze(); return; } TrayState(); Reload(); CheckForUpdate(false); StartWatch(); }));
         }
         readonly SqueezeStart squeeze;       // set for the small Compress window
         public void Reveal() { visibleOk = true; Show(); if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal; Activate(); BringToFront(); }
-        void TrayState() { tray.Visible = settings.Auto.Count > 0; }
+        void TrayState() { tray.Visible = settings.Auto.Count > 0 || Watching; }
 
         // ---------------------------------------------------------------- building blocks
         Page NewPage(string name, string title, string about, string action)
@@ -172,7 +172,7 @@ namespace StickTwin
         }
         CheckBox External(Page p) { var c = Check(p, "Also show external hard drives and SSDs"); externals.Add(c); c.CheckedChanged += (s, e) => { big = c.Checked; foreach (var x in externals) x.Checked = big; Fill(); }; return c; }
         readonly List<CheckBox> externals = new List<CheckBox>();
-        void FixRows() { float k = ClientSize.Width / 812f; foreach (var c in pickers) c.ItemHeight = (int)(22 * k); foreach (ColumnHeader c in history.Columns) c.Width = (int)(c.Width * k); foreach (ColumnHeader c in apps.Columns) c.Width = (int)(c.Width * k); }
+        void FixRows() { float k = ClientSize.Width / 812f; foreach (var c in pickers) c.ItemHeight = (int)(22 * k); foreach (ColumnHeader c in history.Columns) c.Width = (int)(c.Width * k); foreach (ColumnHeader c in apps.Columns.Cast<ColumnHeader>().Concat(hits.Columns.Cast<ColumnHeader>()).Concat(diffs.Columns.Cast<ColumnHeader>())) c.Width = (int)(c.Width * k); }
 
         static List<UsbDrive> Ticked(CheckedListBox l) { return l.CheckedItems.Cast<UsbDrive>().ToList(); }
         string NeedTargets(CheckedListBox l) { return l.Items.Count == 0 ? "Plug in the USB you want to copy to." : l.CheckedItems.Count == 0 ? "Tick the USB to copy to. You can tick more than one." : null; }
@@ -180,7 +180,7 @@ namespace StickTwin
         // ---------------------------------------------------------------- pages
         string imageIn, imageOut, openFile, autoFolder;
         Picker cloneFrom, saveFrom, formatDrive, healthDrive, speedDrive, autoDrive; CheckedListBox cloneTo, writeTo; Label writeFile, saveFile, openLabel, autoLabel, speedText;
-        CheckBox compress, locked; ListView history; ListBox autoList; NumericUpDown keep; ComboBox system; TextBox label;
+        CheckBox compress, locked, changes, autoChanges; ListView history; ListBox autoList; NumericUpDown keep; ComboBox system; TextBox label;
 
         void BuildClone()
         {
@@ -207,13 +207,14 @@ namespace StickTwin
                 using (var d = new SaveFileDialog { Title = "Save the backup", FileName = "usb-backup", Filter = "USB backup|*.img;*.img.gz;*.stwin|All files|*.*", OverwritePrompt = false }) if (d.ShowDialog(this) == DialogResult.OK) { imageOut = FixExtension(d.FileName); Sync(); }
             });
             var used = Check(p, "Leave out empty space", true); compress = Check(p, "Make the file smaller (.img.gz)", true); locked = Check(p, "Lock it with a password (.stwin)");
-            var verify = Check(p, "Check the backup when it's done (recommended)", true); External(p);
-            EventHandler ext = (s, e) => { compress.Enabled = !locked.Checked; if (imageOut != null) { imageOut = FixExtension(imageOut); Sync(); } }; compress.CheckedChanged += ext; locked.CheckedChanged += ext;
+            changes = Check(p, "Only save what changed since last time (.stset)");
+            var verify = Check(p, "Check the backup when it's done (recommended)", true); External(p); Add(p, new Label { Tag = "soft", Text = "“Only save what changed” still reads the whole USB, but repeat backups of it take hardly any space. They share the “StickTwin pieces” folder next to them, so keep that." }, 44); changes.CheckedChanged += (s, e) => { if (changes.Checked) locked.Checked = false; locked.Enabled = !changes.Checked; };
+            EventHandler ext = (s, e) => { compress.Enabled = !locked.Checked && !changes.Checked; if (imageOut != null) { imageOut = FixExtension(imageOut); Sync(); } }; compress.CheckedChanged += ext; locked.CheckedChanged += ext; changes.CheckedChanged += ext;
             p.Missing = () => saveFrom.Drive == null ? "Plug in the USB you want to back up." : imageOut == null ? "Choose where to save the backup." : null;
             p.Prepare = () =>
             {
-                var j = new JobSpec { Mode = Mode.Save, From = saveFrom.Drive, File = imageOut, Compress = compress.Checked || locked.Checked, Options = new CloneOptions { UsedOnly = used.Checked, Verify = verify.Checked } };
-                if (OnSameDrive(j.File, new[] { j.From })) return null;
+                var j = new JobSpec { Mode = Mode.Save, From = saveFrom.Drive, File = imageOut, Compress = compress.Checked || locked.Checked, Changes = changes.Checked, Options = new CloneOptions { UsedOnly = used.Checked, Verify = verify.Checked } };
+                if (OnSameDrive(j.File, new[] { j.From })) return null; if (j.Changes) j.File = Squeeze.Free(Path.GetDirectoryName(j.File), Path.GetFileNameWithoutExtension(j.File) + " " + DateTime.Now.ToString("yyyy-MM-dd HH.mm"), Sets.Ext);
                 if (File.Exists(j.File) && !Yes(Path.GetFileName(j.File) + " already exists. Replace it?", "Replace the file?")) return null;
                 if (locked.Checked && (j.Password = Ask.Password(this, true)) == null) return null;
                 return (pr, c) => Copied(Job.Run(drives, j, pr, c), j, false);
@@ -221,8 +222,8 @@ namespace StickTwin
         }
         string FixExtension(string f)
         {
-            foreach (var x in new[] { ".stwin", ".gz", ".img" }) if (f.EndsWith(x, StringComparison.OrdinalIgnoreCase)) f = f.Substring(0, f.Length - x.Length);
-            return f + (locked.Checked ? ".stwin" : compress.Checked ? ".img.gz" : ".img");
+            foreach (var x in new[] { ".stwin", ".stset", ".gz", ".img" }) if (f.EndsWith(x, StringComparison.OrdinalIgnoreCase)) f = f.Substring(0, f.Length - x.Length);
+            return f + (changes.Checked ? Sets.Ext : locked.Checked ? ".stwin" : compress.Checked ? ".img.gz" : ".img");
         }
 
         void BuildWrite()
@@ -270,7 +271,7 @@ namespace StickTwin
             if (drop) try { File.Delete(dmg); } catch (IOException) { }
             return bad.Count > 0 ? new Outcome { Ok = false, Head = "Finished, with problems", More = string.Join("\n", bad.ToArray()) } : new Outcome { Head = "Done. Your " + o.Name + " USB is ready.", More = Mac.HowTo + " If Windows offers to format the USB, choose Cancel." };
         }
-        string OpenImage() { using (var d = new OpenFileDialog { Title = "Choose a file", Filter = "Backups and disk images|*.img;*.iso;*.stwin;*.bin;*.dd;*.raw;*.gz|All files|*.*" }) return d.ShowDialog(this) == DialogResult.OK ? d.FileName : null; }
+        string OpenImage() { using (var d = new OpenFileDialog { Title = "Choose a file", Filter = "Backups and disk images|*.img;*.iso;*.stset;*.stwin;*.bin;*.dd;*.raw;*.gz|All files|*.*" }) return d.ShowDialog(this) == DialogResult.OK ? d.FileName : null; }
 
         // ---- download a system and write it
         string getFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads"); ComboBox getOs; CheckedListBox getTo; Label getLabel;
@@ -464,23 +465,17 @@ namespace StickTwin
             p.Prepare = () =>
             {
                 if (!File.Exists(openFile)) { Tell("That file isn't there any more."); return null; }
-                string f = openFile, pw = null, temp = null; var kind = ImageFile.KindOf(f);
+                string f = openFile, pw = null; var kind = ImageFile.KindOf(f);
                 if (kind == ImageKind.Locked && (pw = Ask.Password(this, false)) == null) return null;
                 return (pr, c) =>
                 {
-                    try
+                    using (var back = new OpenBackup(f, pw, pr, c))
                     {
-                        if (kind != ImageKind.Raw) { temp = Path.Combine(Path.GetTempPath(), "sticktwin-open-" + Guid.NewGuid().ToString("N") + ".img"); ImageFile.Measure(f, pw, pr, c, temp); }
-                        using (var s = new RawImageSource(temp ?? f))
-                        {
-                            var h = Cloner.ReadHead(s); var l = StickTwin.Layout.Parse(h, h.Length, 512, s.Length); var vols = new List<Volume>();
-                            foreach (var x in l.Parts.Where(x => !x.Extended)) try { var v = Volume.Open(new DiskReader(s), x.Start, x.Length); if (v != null) vols.Add(v); } catch (VolumeException) { }
+                            var vols = FileLists.Volumes(back.Source);
                             if (vols.Count == 0) throw new CloneException("There's nothing in this file that StickTwin can open. It only reads FAT, exFAT and NTFS.");
                             Invoke((Action)(() => { using (var b = new BrowseForm(Path.GetFileName(f), vols)) b.ShowDialog(this); }));
-                        }
                         return new Outcome { Head = "Closed the backup", Quiet = true };
                     }
-                    finally { if (temp != null) try { File.Delete(temp); } catch (IOException) { } }
                 };
             };
         }
@@ -489,13 +484,13 @@ namespace StickTwin
         ListBox sqFiles; ComboBox sqMode, sqHow, sqHeight, sqCodec; NumericUpDown sqMB; Label sqMBText, sqTo, sqAiNote; CheckBox sqGpu, sqLock; TextBox sqWish; Button sqAsk, sqRemove; string sqFolder; static bool test = false;
         void BuildSqueeze()
         {
-            var p = NewPage("Compress", "Make files smaller", "Shrinks videos, photos and music, makes zip and 7z files, and extracts archives. Your originals are never changed or deleted.", "Compress"); p.Y = 82;
+            var p = NewPage("Compress", "Make files smaller", "Shrinks videos, photos, music and PDFs, makes zip and 7z files, and extracts archives. Your originals are never changed or deleted.", "Compress"); p.Y = 82;
             Head(p, "Files"); int y = p.Y; sqFiles = Add(p, new ListBox { IntegralHeight = false, BorderStyle = BorderStyle.FixedSingle, SelectionMode = SelectionMode.MultiExtended, HorizontalScrollbar = true }, 108, 8, L, 450);
             SmallButton(p, "Add files", 468, y, 120, () => { using (var d = new OpenFileDialog { Title = "Choose files", Multiselect = true, Filter = "All files|*.*" }) if (d.ShowDialog(this) == DialogResult.OK) AddSqueeze(d.FileNames); });
             SmallButton(p, "Add folder", 468, y + 38, 120, () => { using (var d = new FolderBrowserDialog { Description = "Choose a folder" }) if (d.ShowDialog(this) == DialogResult.OK) AddSqueeze(new[] { d.SelectedPath }); });
             sqRemove = SmallButton(p, "Remove", 468, y + 76, 120, () => { foreach (var x in (sqFiles.SelectedItems.Count > 0 ? sqFiles.SelectedItems : (System.Collections.IList)sqFiles.Items).Cast<object>().ToList()) sqFiles.Items.Remove(x); SqueezeState(); });
             Head(p, "What to make"); y = p.Y; Func<int, int, string, string[], ComboBox> combo = (x, w, n, items) => { var c = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, Location = new Point(x, y), Size = new Size(w, 30), AccessibleName = n }; c.Items.AddRange(items); c.SelectedIndex = 0; c.SelectedIndexChanged += (s, e) => SqueezeState(); p.Body.Controls.Add(c); return c; };
-            sqMode = combo(L, 290, "What to make", new[] { "Smaller videos, photos and music", "Zip file (opens anywhere)", "7z file (usually smallest)", "Extract archives" });
+            sqMode = combo(L, 290, "What to make", new[] { "Smaller videos, photos, music, PDFs", "Zip file (opens anywhere)", "7z file (usually smallest)", "Extract archives" });
             sqHow = combo(304, 160, "How small", new[] { "High quality", "Balanced", "Smallest", "Fit a size" }); sqHow.SelectedIndex = 1; sqMB = new NumericUpDown { Minimum = 1, Maximum = 100000, Value = 10, Location = new Point(474, y + 1), Size = new Size(72, 26), AccessibleName = "Size in MB" }; sqMBText = new Label { Text = "MB", Location = new Point(550, y + 4), Size = new Size(38, 24) }; p.Body.Controls.Add(sqMB); p.Body.Controls.Add(sqMBText); y += 38;
             sqHeight = combo(L, 190, "Video size", new[] { "Keep video size", "1080p at most", "720p at most", "480p at most" }); sqCodec = combo(204, 200, "Video format", new[] { "H.264 (plays anywhere)", "H.265 (smaller, slower)" });
             sqGpu = new Chk { Text = "Use graphics card", Location = new Point(416, y + 2), Size = new Size(172, 26) }; p.Body.Controls.Add(sqGpu); sqLock = new Chk { Text = "Lock it with a password", Location = new Point(L, y + 2), Size = new Size(300, 26) }; p.Body.Controls.Add(sqLock); p.Y = y + 40;
@@ -616,8 +611,8 @@ namespace StickTwin
             Head(p, "USB"); autoDrive = Pick(p); Head(p, "Save backups in"); autoLabel = FileRow(p, "Choose folder", () => { using (var d = new FolderBrowserDialog { Description = "Where should the backups go?" }) if (d.ShowDialog(this) == DialogResult.OK) { autoFolder = d.SelectedPath; Sync(); } });
             int y = p.Y; p.Body.Controls.Add(new Label { Text = "Backups to keep", Location = new Point(2, y + 4), Size = new Size(120, 24) });
             keep = new NumericUpDown { Minimum = 1, Maximum = 50, Value = 3, Location = new Point(126, y + 2), Size = new Size(60, 26), AccessibleName = "Backups to keep" }; p.Body.Controls.Add(keep);
-            autoAdd = SmallButton(p, "Turn on for this USB", 418, y, 170, AddAuto); p.Y += 44;
-            Head(p, "Turned on for"); y = p.Y; autoList = Add(p, new ListBox { IntegralHeight = false, BorderStyle = BorderStyle.FixedSingle }, 84, 8, L, 450);
+            autoAdd = SmallButton(p, "Turn on for this USB", 418, y, 170, AddAuto); p.Y += 40; autoChanges = Check(p, "Only save what changed (repeat backups take hardly any space)", true); p.Y += 4;
+            Head(p, "Turned on for"); y = p.Y; autoList = Add(p, new ListBox { IntegralHeight = false, BorderStyle = BorderStyle.FixedSingle }, 72, 6, L, 450);
             autoRemove = SmallButton(p, "Turn off", 468, y, 120, () => { int i = autoList.SelectedIndex; if (i < 0) return; settings.Auto.RemoveAt(i); settings.Save(); TrayState(); ShowAuto(); Say("Turned off", "Backups already made were kept.", Theme.Ink); });
             autoList.SelectedIndexChanged += (s, e) => autoRemove.Enabled = autoList.SelectedIndex >= 0;
             bool can = Startup.Allowed(exe); startUp = Check(p, "Start with Windows, in the background"); startUp.Enabled = can;
@@ -628,7 +623,7 @@ namespace StickTwin
         void AddAuto()
         {
             var d = autoDrive.Drive; if (d == null || autoFolder == null || OnSameDrive(Path.Combine(autoFolder, "x"), new[] { d })) return;
-            settings.Auto.RemoveAll(a => a.Key == d.Key); var n = new AutoBackup { Key = d.Key, Name = d.Name, Folder = autoFolder, Keep = (int)keep.Value }; settings.Auto.Add(n); settings.Save();
+            settings.Auto.RemoveAll(a => a.Key == d.Key); var n = new AutoBackup { Key = d.Key, Name = d.Name, Folder = autoFolder, Keep = (int)keep.Value, Changes = autoChanges.Checked }; settings.Auto.Add(n); settings.Save();
             TrayState(); ShowAuto(); Say("Turned on for " + d.Name, "The first backup is starting now.", Theme.Ink); due.Enqueue(n); NextAuto();
         }
         void ShowAuto()
@@ -642,7 +637,7 @@ namespace StickTwin
             var ignore = RunJob("Auto backup", (pr, c) =>
             {
                 Directory.CreateDirectory(a.Folder); string f = AutoRules.NewFile(a, DateTime.Now);
-                var r = Job.Run(drives, new JobSpec { Mode = Mode.Save, From = d, File = f, Compress = true, Options = new CloneOptions { UsedOnly = true } }, pr, c);
+                var r = Job.Run(drives, new JobSpec { Mode = Mode.Save, From = d, File = f, Compress = true, Changes = a.Changes, Options = new CloneOptions { UsedOnly = true } }, pr, c);
                 Invoke((Action)(() => { AutoRules.Finished(a, f, DateTime.Now); settings.Save(); ShowAuto(); }));
                 return new Outcome { Ok = r.BadSectors == 0, Head = "Backed up " + d.Name, More = r.BadSectors > 0 ? r.BadSectors + " damaged sectors couldn't be read." : "Saved as " + Path.GetFileName(f) + "." };
             });
@@ -727,7 +722,7 @@ namespace StickTwin
         void ShowPage(Page p)
         {
             if (running != null || updating) return;
-            if (page != p) Log.Click("Opened page: " + p.Name); page = p; openSection = p.Section; PlaceNav(); foreach (var x in pages) x.Body.Visible = x == p; NavColours(); if (p.Name == "Uninstall") LoadApps();
+            if (page != p) Log.Click("Opened page: " + p.Name); page = p; openSection = p.Section; PlaceNav(); foreach (var x in pages) x.Body.Visible = x == p; NavColours(); if (p.Name == "Uninstall") LoadApps(); if (p.Name == "Watch folder") ShowWatch();
             if (p.Name == "History") ShowHistory();
             if (p.Name == "Multi-boot") ShowMulti();
             if (p.Name == "Mount") ShowMounts();
@@ -772,7 +767,7 @@ namespace StickTwin
         {
             if (page == null || start == null) return;
             bool busy = running != null || updating; string miss = page.Missing();
-            writeFile.Text = imageIn ?? "No file chosen"; saveFile.Text = imageOut ?? "No file chosen"; openLabel.Text = openFile ?? "No file chosen"; lostFile.Text = lostImage ?? "No file chosen"; lostDrive.Enabled = lostUsb.Checked; autoLabel.Text = autoFolder ?? "No folder chosen"; getLabel.Text = getFolder; mountIso.Enabled = !busy; autoAdd.Enabled = autoDrive.Drive != null && autoFolder != null;
+            writeFile.Text = imageIn ?? "No file chosen"; saveFile.Text = imageOut ?? "No file chosen"; openLabel.Text = openFile ?? "No file chosen"; lostFile.Text = lostImage ?? "No file chosen"; lostDrive.Enabled = lostUsb.Checked; findFolder.Text = settings.FindIn ?? "No folder chosen"; autoLabel.Text = autoFolder ?? "No folder chosen"; getLabel.Text = getFolder; mountIso.Enabled = !busy; autoAdd.Enabled = autoDrive.Drive != null && autoFolder != null;
             hint.Text = updating ? "Updating StickTwin…" : busy ? page.Section == "Files" || page.Name == "Uninstall" ? "Working…" : "Leave the drives plugged in." : page.Action == null ? "" : miss ?? "Ready.";
             page.Body.Enabled = !busy; update.Enabled = !busy; start.Visible = page.Action != null || running != null;
             start.Enabled = running != null || (!updating && miss == null); start.Text = running != null ? "Cancel" : page.Action;
@@ -805,6 +800,7 @@ namespace StickTwin
             var o = new Outcome { More = "Copied " + StickTwin.Text.Size(r.Bytes) + " in " + StickTwin.Text.Time(r.Elapsed) + "." };
             string many = j.To.Count > 1 ? "All " + j.To.Count + " copies are done" : "Done"; o.Head = many + (j.Options.Verify ? j.To.Count > 1 ? " and match the original." : ". The copy matches the original." : ".");
             var notes = r.Dests.Where(d => d.Error == null && d.GrowNote != null).Select(d => d.GrowNote).Distinct().ToList(); if (notes.Count > 0) o.More += " " + notes[0];
+            if (j.Changes) o.More = "Saved as " + Path.GetFileName(j.File) + ". " + StickTwin.Text.Size(j.Fresh) + " was new, and " + StickTwin.Text.Size(j.Same) + " was already saved."; if (j.Mode == Mode.Save && settings.FindIn == null) { settings.FindIn = Path.GetDirectoryName(j.File); BeginInvoke((Action)Sync); }
             if (r.BadSectors > 0) { o.Ok = false; o.Head = "Finished, but part of the source couldn't be read"; o.More = r.BadSectors + " damaged sectors were filled with zeros, so some files may be broken."; }
             else if (bad.Count > 0) { o.Ok = false; o.Head = good + " of " + r.Dests.Count + " copies worked"; o.More = string.Join("\n", bad.Select(d => d.Name + ": " + d.Error).ToArray()); }
             else if (r.InUse) o.More += " The source was in use, so any file being changed may be incomplete.";
@@ -832,7 +828,7 @@ namespace StickTwin
             var progress = new LoggedProgress(new Progress<Progress>(ShowProgress)); drives.KeepAwake(true); Outcome o; bool stopped = false;
             var began = DateTime.Now; Log.Info("----- " + what + " started -----");
             try { o = await Task.Run(() => work(progress, token)); }
-            catch (OperationCanceledException) { stopped = true; o = new Outcome { Ok = false, Head = "Cancelled", More = page.Name == "Back up" || what == "Auto backup" || what == "Compress" || what == "Speed test" || what == "Open a backup" || what == "Recover files" || what == "Uninstall" ? what == "Uninstall" ? "The program may be partly removed. Run it again to finish." : what == "Compress" ? "Your original files weren't changed." : "Nothing on the USB changed." : "A USB being erased may be blank or incomplete. Use Format to fix it, or start again." }; }
+            catch (OperationCanceledException) { stopped = true; o = new Outcome { Ok = false, Head = "Cancelled", More = page.Name == "Back up" || what == "Auto backup" || what == "Compress" || what == "Speed test" || what == "Open a backup" || what == "Recover files" || what == "Compare" || what == "Find in backups" || what == "Video" || what == "Uninstall" ? what == "Uninstall" ? "The program may be partly removed. Run it again to finish." : what == "Compress" ? "Your original files weren't changed." : "Nothing on the USB changed." : "A USB being erased may be blank or incomplete. Use Format to fix it, or start again." }; }
             catch (Exception e) { Log.Error(what + " failed", e); o = new Outcome { Ok = false, Head = "It didn't work", More = e.Message }; }
             Log.Info("----- " + what + " " + (stopped ? "cancelled" : o.Ok ? "finished" : "FAILED") + " after " + (int)(DateTime.Now - began).TotalSeconds + " s -----\n" + o.Head + "\n" + o.More);
             if (!o.Ok && !stopped) await Task.Run(() => Log.WindowsEvents(began));
@@ -866,12 +862,13 @@ namespace StickTwin
 
         void OnClosingForm(object s, FormClosingEventArgs e)
         {
-            if (squeeze == null && settings.Auto.Count > 0 && !exiting && !updating && e.CloseReason == CloseReason.UserClosing)
+            if (squeeze == null && (settings.Auto.Count > 0 || Watching) && !exiting && !updating && e.CloseReason == CloseReason.UserClosing)
             {
                 e.Cancel = true; Hide();
-                if (!settings.ToldTray) { settings.ToldTray = true; settings.Save(); tray.ShowBalloonTip(5000, "StickTwin is still running", "It's waiting to back up your USB. Right-click this icon to exit.", ToolTipIcon.Info); }
+                if (!settings.ToldTray) { settings.ToldTray = true; settings.Save(); tray.ShowBalloonTip(5000, "StickTwin is still running", "It's waiting for your USB or watched folder. Right-click this icon to exit.", ToolTipIcon.Info); }
                 return;
             }
+            if (watchStop != null && !updating) { e.Cancel = true; exiting = closeWatch = true; watchStop.Cancel(); return; }
             if (running == null) return;
             e.Cancel = true; if (e.CloseReason == CloseReason.WindowsShutDown) { running.Cancel(); closeWhenDone = true; return; }
             if (AskCancel()) { if (running == null) BeginInvoke((Action)Close); else closeWhenDone = true; } else exiting = false;

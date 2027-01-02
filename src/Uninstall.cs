@@ -41,7 +41,7 @@ namespace StickTwin
                         foreach (var n in root.GetSubKeyNames())
                             using (var k = root.OpenSubKey(n))
                             {
-                                if (k == null) continue; Func<string, string> s = x => (k.GetValue(x) as string ?? "").Trim(); string name = s("DisplayName"); if (name == "" || (k.GetValue("SystemComponent") as int?) == 1 || s("ParentKeyName") != "") continue;
+                                if (k == null) continue; Func<string, string> s = x => (k.GetValue(x) as string ?? "").Trim(); string name = s("DisplayName"); if (name == "" || name == "StickTwin" || (k.GetValue("SystemComponent") as int?) == 1 || s("ParentKeyName") != "") continue;
                                 var a = new InstalledApp { Name = name, Version = s("DisplayVersion"), Publisher = s("Publisher"), Uninstall = s("UninstallString"), Quiet = s("QuietUninstallString"), Location = s("InstallLocation").Trim(new[] { '"' }), Hive = w.h, View = w.v, Key = Base + "\\" + n };
                                 if (Regex.IsMatch(n, @"^\{[0-9A-Fa-f-]{36}\}$") && ((k.GetValue("WindowsInstaller") as int?) == 1 || a.Uninstall.IndexOf("msiexec", StringComparison.OrdinalIgnoreCase) >= 0)) a.Code = n;
                                 if (!all.Any(x => x.Name == a.Name && x.Version == a.Version && x.Uninstall == a.Uninstall && x.Key == a.Key)) all.Add(a);

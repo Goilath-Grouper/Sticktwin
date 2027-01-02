@@ -4,13 +4,16 @@ A USB toolbox for Windows 10 and 11.
 
 - **Clone** one USB to several others at once, copying only the used space and filling a bigger stick
 - **Back up** a USB to a file, smaller or locked with a password, and **restore** it later
-- **Open a backup** and pull out single files
+- **Repeat backups** that only save what changed since last time
+- **Open a backup** and pull out single files, or **find a file** in all of them by name
+- **Compare** two USBs to see what's different or missing
 - **Write** .img and .iso files, including Windows install USBs
 - **Get an OS**: download Linux Mint, Ubuntu, Fedora, Debian and more straight to a start-up USB
 - **macOS** recovery USBs for Intel Macs, downloaded from Apple and checked against Apple's signature
 - **Multi-boot**: several systems on one USB with a start-up menu, using [Ventoy](https://www.ventoy.net) (GPLv3), downloaded from its official release
 - **Mount** ISO files and USB drives
-- **Compress** videos, photos and music, make zip and 7z files, and extract archives, using [FFmpeg](https://ffmpeg.org) and [7-Zip](https://www.7-zip.org), downloaded from their official releases
+- **Compress** videos, photos, music and PDFs, make zip and 7z files, and extract archives, using [FFmpeg](https://ffmpeg.org), [7-Zip](https://www.7-zip.org) and [Ghostscript](https://www.ghostscript.com), downloaded from their official releases
+- **Trim and join** videos, and **watch a folder** so new files in it are made smaller by themselves
 - Optional right-click menu, and optional AI help from LM Studio on your own PC
 - **Recover files** that were deleted or lost in a quick format, from a USB or a backup
 - **Uninstall** programs, and force out ones that won't go

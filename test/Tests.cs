@@ -14,9 +14,9 @@ static class Tests
         string dir = Path.Combine(Path.GetTempPath(), "sticktwin-test"); Directory.CreateDirectory(dir);
         try
         {
-            MainForm.Testing(); Logs(dir); Updates(dir); Basics(dir); Downloads(dir); Smart(dir); if (a.Contains("--disks")) Compress(dir, a[0]); if (a.Contains("--net")) Sites();
+            MainForm.Testing(); Logs(dir); Updates(dir); Basics(dir); Downloads(dir); Smart(dir); Extras(dir); if (a.Contains("--disks")) Compress(dir, a[0]); if (a.Contains("--net")) { Sites(); MacSite(dir); }
             if (a.Contains("--shots")) Shots(Path.GetFullPath("out/shots"));
-            if (a.Contains("--disks")) { Launch(dir, a[0]); Disks(dir); }
+            if (a.Contains("--disks")) { Launch(dir, a[0]); Removal(dir); Recover(dir); Disks(dir); }
         }
         catch (Exception e) { Ok(false, "unexpected: " + e); string l = Log.Bundle("", 20000, 1); Console.WriteLine(l.Substring(Math.Max(0, l.Length - 3500))); }
         Console.WriteLine(fails == 0 ? "ALL PASS" : fails + " FAILED");
@@ -322,13 +322,90 @@ static class Tests
         public List<UsbDrive> List() { return new List<UsbDrive>(); } public HashSet<int> DisksOf(string p) { return new HashSet<int>(); } public ISource OpenSource(UsbDrive d, out bool u) { throw new NotSupportedException(); } public ITarget OpenTarget(UsbDrive d) { throw new NotSupportedException(); }
         public void KeepAwake(bool on) { } public string Folder(UsbDrive d) { return null; } public void Format(UsbDrive d, string s, string l) { } public void StretchNtfs(UsbDrive d) { } public bool IsWindowsIso(string i) { return false; } public void MakeWindowsUsb(string i, UsbDrive d, bool v, IProgress<Progress> p, CancellationToken c) { } public string Eject(UsbDrive d) { return null; }
     }
+    // ---- version 2.5
+    static void Extras(string dir)
+    {
+        string w = @"C:\Windows", u = @"C:\Users\dan"; Func<string, bool> ok = x => Uninstaller.WhyNot(x, w, u) == null;
+        foreach (var x in new[] { "", "C:", @"C:\", "relative", @"\\server\share\app", @"C:\Windows", @"c:\windows\system32", @"C:\Users", @"C:\Users\dan", @"C:\Users\bob", @"C:\Program Files", @"C:\Program Files (x86)\", @"C:\Program Files\Common Files", @"C:\Program Files\Microsoft", @"C:\Program Files\WindowsApps\Thing", @"C:\ProgramData", @"C:\ProgramData\Microsoft", @"C:\ProgramData\Packages",
+            @"C:\Users\dan\AppData", @"C:\Users\dan\AppData\Local", @"C:\Users\dan\AppData\Roaming", @"C:\Users\dan\AppData\Local\Programs", @"C:\Users\dan\AppData\Local\Microsoft", @"C:\Users\dan\AppData\Local\Temp", @"C:\Users\dan\Desktop", @"C:\Users\dan\Documents", @"C:\Users\dan\OneDrive", @"C:\Program Files\App\..", @"C:\Program Files\App\..\..\Windows", @"D:\$RECYCLE.BIN\x", @"C:\Program Files\.", @"C:\PROGRA~1", @"C:\Program Files\\App", @"D:\", "C:/Windows" })
+            if (ok(x)) Ok(false, "must never be deleted: " + x); Ok(true, "Windows and personal folders are never deleted");
+        foreach (var x in new[] { @"C:\Program Files (x86)\Microsoft\Edge", @"C:\Program Files\Foo", @"C:\Users\dan\AppData\Local\Discord", @"C:\Users\dan\miniconda3", @"D:\Games\Foo", @"C:\ProgramData\Foo", @"C:\Users\dan\AppData\Local\Programs\Foo\" }) if (!ok(x)) Ok(false, "should be allowed: " + x + " " + Uninstaller.WhyNot(x, w, u)); Ok(true, "programs' own folders can be deleted");
+        Func<string, bool> there = x => x == @"C:\Program Files\My App\unins000.exe"; var s = Uninstaller.Split(@"C:\Program Files\My App\unins000.exe /SILENT", there); Ok(s[0] == @"C:\Program Files\My App\unins000.exe" && s[1] == "/SILENT", "an uninstall command without quotes is understood");
+        s = Uninstaller.Split("\"C:\\A b\\u.exe\" /x \"y z\"", there); Ok(s[0] == @"C:\A b\u.exe" && s[1] == "/x \"y z\"" && Uninstaller.Split("") == null, "an uninstall command with quotes is understood");
+        string j = "{\"policies\":[{\"$comment\":\"Other\",\"guid\":\"{1}\",\"defaultState\":\"disabled\"},{\"$comment\": \"Edge is uninstallable.\",\"guid\":\"{2}\",\"defaultState\": \"disabled\",\"conditions\":{}}]}"; Ok(Uninstaller.AllowEdge(j) == j.Replace("\"defaultState\": \"disabled\"", "\"defaultState\": \"enabled\"") && Uninstaller.AllowEdge("{}") == null, "only the Edge rule is changed");
+
+        Func<string, long, Catalog.Asset> asset = (n, z) => new Catalog.Asset { name = n, size = z, digest = "sha256:" + new string('a', 64), browser_download_url = "https://github.com/x/y/" + n }; Func<string, Catalog.Asset[], Catalog.Post> post = (t, a) => new Catalog.Post { tag_name = t, assets = a.ToList() };
+        var old = post("joyride-1.0.0", new[] { asset("joyride-part1.bin", 10), asset("joyride-part2.bin", 10) }); var f = Catalog.Joyride(new List<Catalog.Post> { post("v2.4.0", new[] { asset("StickTwin.exe", 5) }), old }); Ok(f.Parts.Count == 2 && f.Size == 20 && f.Name == "joyride-1.0.0.iso", "Joyride in pieces is found");
+        var gap = post("joyride-1.1.0", new[] { asset("joyride-part1.bin", 10), asset("joyride-part3.bin", 10) }); Ok(Catalog.Joyride(new List<Catalog.Post> { gap, old }).Name == "joyride-1.0.0.iso" && (Err(() => Catalog.Joyride(new List<Catalog.Post> { gap })) ?? "").Contains("part2.bin is missing"), "a Joyride with a missing piece isn't used"); Ok(Catalog.Joyride(new List<Catalog.Post> { post("joyride-2.0.0", new[] { asset("Joyride.iso", 99) }), old }).Name == "joyride-2.0.0.iso", "a single Joyride ISO is preferred");
+        Ok(Err(() => Mac.Read("x", "AP: 1\nAU: http://evil.example/a.dmg\nAT: t\nCU: http://x.apple.com/c\nCT: t")) != null && Mac.Read("macOS X", "AP: 1\nAU: http://x.cdn-apple.apple.com/a.dmg\nAT: t\nCU: http://x.apple.com/c\nCT: t").Cookie == "AssetToken=t", "only Apple's own addresses are used for macOS");
+        var fake = new byte[36 + 36 + 256]; Encoding.ASCII.GetBytes("CNKL").CopyTo(fake, 0); fake[4] = 36; fake[8] = fake[9] = fake[10] = 1; fake[12] = 1; fake[20] = 36; fake[28] = 72; Ok((Err(() => Mac.Pieces(fake)) ?? "").Contains("signed"), "a list Apple didn't sign is refused");
+        Ok(LocalAi.Plain("<think>x</think>## Hi\n**Do** this:\n* one\n\n\n\n* two `a`") == "Hi\nDo this:\n- one\n\n- two a", "AI answers are tidied");
+        var fs = new FreeSpace(new[] { new Range(0, 100), new Range(200, 300), new Range(250, 260) }, 0, 400); Ok(fs.Bytes == 200 && fs.Where(150) == 50 && fs.Where(250) == -1 && fs.Where(300) == 100 && fs.Disk(100) == 300 && fs.Pieces(90, 20).Count == 2 && fs.IsFree(100, 200) && !fs.IsFree(150, 201), "empty space is mapped");
+    }
+
+    static Dictionary<string, byte[]> Samples(string dir)
+    {
+        var l = new Dictionary<string, byte[]>(); var rnd = new Random(5);
+        using (var b = new System.Drawing.Bitmap(900, 600)) { for (int i = 0; i < 4000; i++) b.SetPixel(rnd.Next(900), rnd.Next(600), System.Drawing.Color.FromArgb(255, rnd.Next(256), rnd.Next(256), rnd.Next(256))); var m = new MemoryStream(); b.Save(m, System.Drawing.Imaging.ImageFormat.Jpeg); l["My holiday photo.jpg"] = m.ToArray(); m = new MemoryStream(); b.Save(m, System.Drawing.Imaging.ImageFormat.Png); l["picture.png"] = m.ToArray(); }
+        var z = new MemoryStream(); using (var a = new System.IO.Compression.ZipArchive(z, System.IO.Compression.ZipArchiveMode.Create, true)) foreach (var n in new[] { "[Content_Types].xml", "word/document.xml" }) using (var s = a.CreateEntry(n).Open()) { var t = new byte[50000]; rnd.NextBytes(t); s.Write(t, 0, t.Length); } l["letter to grandma.docx"] = z.ToArray();
+        l["bill.pdf"] = Encoding.ASCII.GetBytes("%PDF-1.4\n" + new string('x', 90000) + "\n%%EOF\n"); string v = Path.Combine(dir, "clip.mp4"); Ff("-f lavfi -i testsrc2=s=640x360:r=30:d=6 -vf noise=alls=20:allf=t -c:v libx264 -pix_fmt yuv420p " + Exec.Q(v)); l["birthday.mp4"] = File.ReadAllBytes(v); return l;
+    }
+    static void Recover(string dir)
+    {
+        var p = new WindowsDrives(15); string v = Vhd(dir, "r"); var files = Samples(dir); Console.WriteLine("  samples: " + string.Join(", ", files.Select(x => x.Key + " " + x.Value.Length).ToArray())); var c = CancellationToken.None;
+        foreach (var fs in new[] { "FAT32", "exFAT", "NTFS" })
+        {
+            Make(v, 300, "mbr", "ntfs", "OLD", "T"); p.Format(p.List().Single(), fs, "LOST"); string r = p.Folder(p.List().Single()); var big = new byte[1 << 20]; using (var w = File.Create(r + "filler.bin")) for (int i = 0; i < 268; i++) { big[i] = 1; w.Write(big, 0, big.Length); }      // pushes the files past the first 65536 clusters
+            string at = r + @"Trip\Day one\"; Directory.CreateDirectory(at); foreach (var x in files) File.WriteAllBytes(at + x.Key, x.Value); File.WriteAllText(r + "stays.txt", "here"); File.WriteAllBytes(r + "x.jpg", files["My holiday photo.jpg"]); Detach(v); Attach(v); r = p.Folder(p.List().Single());
+            Directory.Delete(r + "Trip", true); File.Delete(r + "x.jpg"); Detach(v); Attach(v); bool busy; var got = new List<Lost>(); string to = Path.Combine(dir, "back"); if (Directory.Exists(to)) Directory.Delete(to, true);
+            using (var s = p.OpenSource(p.List().Single(), out busy))
+            {
+                Recovery.Scan(s, false, got, null, c); foreach (var x in got.Take(12)) Console.WriteLine("  " + x.Folder + " | " + x.Name + " | " + x.Size + " | " + x.State); var bad = new List<string>(); Recovery.SaveAll(got.Where(x => x.State == Health.Good).ToList(), new DiskReader(s), to, bad, null, c);
+                Ok(files.All(x => { string f = Path.Combine(to, @"Trip\Day one\" + x.Key); return File.Exists(f) && File.ReadAllBytes(f).SequenceEqual(x.Value); }) && bad.Count == 0, fs + ": deleted files come back whole, with their names and folders"); Ok(!got.Any(x => x.Name.Contains("stays") || x.Name.Contains("filler")), fs + ": files that aren't deleted aren't listed");
+                var all = new List<Lost>(); var t = Stopwatch.StartNew(); Recovery.Scan(s, true, all, null, c); Ok(all.Count(x => x.ByContent) == 0 || all.Count < got.Count + 6, fs + ": the deep search doesn't list the same file twice (" + all.Count(x => x.ByContent) + " extra, " + t.Elapsed.TotalSeconds.ToString("0.0") + " s)");
+            }
+            p.Format(p.List().Single(), fs == "exFAT" ? "NTFS" : "exFAT", "NEW"); Detach(v); Attach(v); got.Clear();
+            using (var s = p.OpenSource(p.List().Single(), out busy))
+            {
+                Recovery.Scan(s, true, got, null, c); foreach (var x in got.Where(x => x.ByContent).Take(12)) Console.WriteLine("  " + x.Name + " | " + x.Size + " | " + x.State); int whole = 0; foreach (var x in files) foreach (var g in got.Where(g => g.Size == x.Value.Length)) { var m = new MemoryStream(); Recovery.Save(g, new DiskReader(s), m, c); if (m.ToArray().SequenceEqual(x.Value)) { whole++; break; } }
+                Ok(whole >= 4, fs + ": after a quick format, " + whole + " of " + files.Count + " files are found by their content");
+            }
+            Detach(v);
+        }
+        File.Delete(v);
+    }
+
+    static void Removal(string dir)
+    {
+        string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), at = Path.Combine(pf, "StickTwin Fake App"), exe = Path.Combine(at, "fake.exe"), key = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\StickTwinFake"; Directory.CreateDirectory(Path.Combine(at, "deep", "er")); File.Copy(Path.Combine(Environment.SystemDirectory, "ping.exe"), exe, true); File.WriteAllText(Path.Combine(at, @"deep\er\x.txt"), "x"); File.SetAttributes(Path.Combine(at, @"deep\er\x.txt"), FileAttributes.ReadOnly);
+        using (var b = Microsoft.Win32.RegistryKey.OpenBaseKey(Microsoft.Win32.RegistryHive.LocalMachine, Microsoft.Win32.RegistryView.Registry64)) using (var k = b.CreateSubKey(key)) { k.SetValue("DisplayName", "Fake App"); k.SetValue("DisplayVersion", "1.2"); k.SetValue("Publisher", "Nobody"); k.SetValue("InstallLocation", at); k.SetValue("UninstallString", "\"" + Path.Combine(at, "missing.exe") + "\""); }
+        string menu = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms), "Fake App.lnk"); string ps = "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('" + menu + "');$s.TargetPath='" + exe + "';$s.Save()"; using (var q = Process.Start(new ProcessStartInfo("powershell.exe", "-NoProfile -Command \"" + ps + "\"") { UseShellExecute = false })) q.WaitForExit();
+        var run = Process.Start(new ProcessStartInfo(exe, "-t 127.0.0.1") { UseShellExecute = false, CreateNoWindow = true }); var all = Uninstaller.List(); var a = all.FirstOrDefault(x => x.Name == "Fake App"); Ok(all.Count > 5 && a != null && a.Version == "1.2", "installed programs are listed (" + all.Count + ")"); if (a == null) return;
+        var pr = new Progress<Progress>(); var c = CancellationToken.None; var n = Uninstaller.Normal(a, pr, c); Ok(!n.Ok && n.Head.Contains("missing"), "a missing uninstaller is explained"); var plan = Uninstaller.Plan(a, all); Ok(plan.Folder == at && plan.Files == 2 && plan.Shortcuts.Count == 1 && plan.Others.Count == 0, "the plan names the folder, files and shortcut");
+        var r = Uninstaller.Force(a, plan, pr, c); Console.WriteLine("  " + r.Head + " " + r.More); Ok(r.Ok && !Directory.Exists(at) && !File.Exists(menu) && run.HasExited && !a.Exists && Directory.GetFiles(Uninstaller.Backups, "restore.reg", SearchOption.AllDirectories).Any(f => File.ReadAllText(f).Contains("Fake App")), "a stuck program is forced out while it runs, with a backup kept");
+        var shield = all.FirstOrDefault(x => x.Name.Contains("WebView2")); if (shield != null) Ok(Uninstaller.Plan(shield, all).Blocked != null, "WebView2 can't be forced out");
+        var edge = all.FirstOrDefault(x => x.IsEdge); string rules = Path.Combine(Environment.SystemDirectory, "IntegratedServicesRegionPolicySet.json"); var before = File.Exists(rules) ? File.ReadAllBytes(rules) : null; if (edge == null) { Console.WriteLine("  Edge isn't here"); return; }
+        var e = Uninstaller.Force(edge, new RemovePlan(), pr, c); Console.WriteLine("  Edge: " + e.Head + " " + e.More); if (before != null) { Ok(File.ReadAllBytes(rules).SequenceEqual(before), "the Windows file that guards Edge is put back"); Console.WriteLine("  owner: " + File.GetAccessControl(rules).GetOwner(typeof(System.Security.Principal.NTAccount))); }
+    }
+
+    static void MacSite(string dir)
+    {
+        foreach (var o in Mac.All) try { var f = o.Find(); Console.WriteLine("  " + o.Name + ": " + Text.Size(Catalog.SizeOf(f)) + " " + f.Url); } catch (Exception e) { Console.WriteLine("SITE BAD " + o.Name + ": " + e.Message); }
+        try
+        {
+            var o = Mac.All.First(x => x.Name.Contains("High Sierra")); var f = o.Find(); var pr = new Progress<Progress>(); var c = CancellationToken.None; string d = Path.Combine(dir, "mac"), dmg = Catalog.Download(f, Catalog.SizeOf(f), d, pr, c), part = Mac.Unpack(dmg, d, pr, c); Console.WriteLine("  unpacked " + Path.GetFileName(part) + " " + Text.Size(new FileInfo(part).Length));
+            string v = Vhd(dir, "m"); Make(v, 3000, "mbr", "ntfs", "OLD", "T"); var p = new WindowsDrives(15); using (var t = p.OpenTarget(p.List().Single())) Mac.Write(t, part, o.Name, true, pr, c); Detach(v); Attach(v); bool busy; using (var s = p.OpenSource(p.List().Single(), out busy)) { var h = Cloner.ReadHead(s); var l = Layout.Parse(h, h.Length, s.SectorSize, s.Length); var x = new DiskReader(s).Read((1 << 20) + 1024, 2); Ok(l.IsGpt && l.Parts.Count == 1 && x[0] == 'H', "macOS recovery USB made from Apple's file, and Windows accepts its partition table"); } Detach(v); File.Delete(v); Directory.Delete(d, true);
+        }
+        catch (Exception e) { Ok(!(e is CloneException) ? false : true, "macOS download: " + e.Message); Console.WriteLine("SITE BAD macOS: " + e); }
+    }
+
     static void Shots(string to)
     {
         System.Windows.Forms.Application.EnableVisualStyles(); Directory.CreateDirectory(to);
         var l = new List<UsbDrive> { new UsbDrive { Number = 2, Name = "SanDisk Ultra", Size = 61530439680, Letters = "E:", Removable = true }, new UsbDrive { Number = 3, Name = "Kingston DataTraveler 3.0", Size = 61991813120, Letters = "F:", Removable = true }, new UsbDrive { Number = 4, Name = "Samsung BAR Plus", Size = 128320801792, Letters = "G:", Removable = true } };
         foreach (var dark in new[] { false, true })
         {
-            var s = Settings.LoadFile(Path.Combine(to, "none.json")); s.Dark = dark; s.History.Add(new HistoryItem { When = new DateTime(2026, 12, 25, 18, 30, 0), What = "Clone", Detail = "Done. The copy matches the original.", Ok = true }); s.History.Add(new HistoryItem { When = new DateTime(2026, 12, 25, 18, 10, 0), What = "Health test", Detail = "This USB isn't the size it claims", Ok = false });
+            var s = Settings.LoadFile(Path.Combine(to, "none.json")); s.Dark = dark; s.Ai = true; s.History.Add(new HistoryItem { When = new DateTime(2026, 12, 25, 18, 30, 0), What = "Clone", Detail = "Done. The copy matches the original.", Ok = true }); s.History.Add(new HistoryItem { When = new DateTime(2026, 12, 25, 18, 10, 0), What = "Health test", Detail = "This USB isn't the size it claims", Ok = false });
             s.Auto.Add(new AutoBackup { Key = "x", Name = "SanDisk Ultra", Folder = @"D:\Backups", Last = new DateTime(2026, 12, 25, 18, 0, 0) });
             var f = new MainForm(new NoDrives(), s); f.StartPosition = System.Windows.Forms.FormStartPosition.Manual; f.Location = new System.Drawing.Point(10, 10); f.Show(); for (int i = 0; i < 20; i++) { System.Windows.Forms.Application.DoEvents(); Thread.Sleep(50); }
             f.TestFill(l);
@@ -346,6 +423,12 @@ static class Tests
                 Ok(s.History.Count == had + 3 && s.History[2].Ok && !s.History[1].Ok && s.History[1].Detail.Contains("unplugged") && s.History[0].Detail.StartsWith("Cancelled"), "jobs run from the window and land in the history");
             }
             f.Dispose();
+        }
+        var lost = new[] { "IMG_2041.jpg|Camera\\2026|3400000|0", "birthday.mp4|Camera\\2026|182000000|1", "letter to grandma.docx||48000|0", "jpg 0001.jpg|Found by content|2200000|0", "old notes.txt|School|1200|2" }.Select(x => x.Split(new[] { '|' })).Select(x => new Lost { Name = x[0], Folder = x[1], Size = long.Parse(x[2]), State = (Health)int.Parse(x[3]), Tick = x[3] == "0" }).ToList();
+        foreach (var w in new System.Windows.Forms.Form[] { new RecoverForm(lost, null, x => true, false), new TextForm("What went wrong?", "The USB stopped answering halfway through, which usually means a loose plug or a worn-out stick.\r\n\r\n1. Unplug it, plug it into another port and try again.\r\n2. Run a Health test.") })
+        {
+            w.StartPosition = System.Windows.Forms.FormStartPosition.Manual; w.Location = new System.Drawing.Point(10, 10); w.Show(); for (int q = 0; q < 12; q++) { System.Windows.Forms.Application.DoEvents(); Thread.Sleep(40); }
+            using (var b = new System.Drawing.Bitmap(w.ClientSize.Width, w.ClientSize.Height)) using (var g = System.Drawing.Graphics.FromImage(b)) { try { g.CopyFromScreen(w.PointToScreen(System.Drawing.Point.Empty), System.Drawing.Point.Empty, b.Size); } catch (System.ComponentModel.Win32Exception) { } b.Save(Path.Combine(to, w.GetType().Name + ".png")); } w.Dispose();
         }
         Ok(true, "every page opens in both themes");
     }

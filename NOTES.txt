@@ -1,1 +1,1 @@
-Multi-boot: put several systems on one USB and pick one from a menu when the PC starts. Add or remove systems any time without erasing the rest.
+Compress: smaller videos, photos and music, zip and 7z files, and extracting. Optional right-click menu and AI help from LM Studio, both in Settings.

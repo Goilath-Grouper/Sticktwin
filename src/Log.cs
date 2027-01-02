@@ -32,7 +32,7 @@ namespace StickTwin
             {
                 if (w != null) return true;
                 head = about; part = 0; bool crashed = false; string last = null;
-                try { last = Files().LastOrDefault(); if (last != null) crashed = !Tail(last, 400).Contains(End); } catch (Exception) { }
+                try { last = Files().LastOrDefault(); if (last != null) crashed = !Tail(last, 400).Contains(End) && !Busy(last); } catch (Exception) { }
                 if (!Open()) return false;
                 if (crashed) Put("NOTE", "The session before this one didn't close normally (crash, power loss or forced close): " + Path.GetFileName(last));
                 return true;
@@ -89,6 +89,8 @@ namespace StickTwin
         public static void Error(string where, Exception e) { if (w != null) Write("ERROR", where + "\n" + e); }
 
         public static string Cut(string s, int max) { s = (s ?? "").Trim(); return s.Length <= max ? s : s.Substring(0, max / 2) + "\n… (" + (s.Length - max) + " characters left out) …\n" + s.Substring(s.Length - max / 2); }
+        /// <summary>Still being written by another StickTwin window, so it isn't a crash.</summary>
+        static bool Busy(string f) { try { using (new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.Read)) return false; } catch (IOException) { return true; } }
         static string Tail(string f, int n)
         {
             using (var s = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) { s.Position = Math.Max(0, s.Length - n); return new StreamReader(s, Encoding.UTF8).ReadToEnd(); }

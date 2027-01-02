@@ -18,3 +18,6 @@ If you installed it, remove it in Windows Settings, under Apps.
 
 The multi-boot menu is Ventoy (www.ventoy.net), free software under the GPLv3.
 StickTwin downloads it from Ventoy's official release when you first need it.
+
+Compressing uses FFmpeg (ffmpeg.org, GPL) and 7-Zip (7-zip.org, LGPL), downloaded
+from their official releases when you first need them.

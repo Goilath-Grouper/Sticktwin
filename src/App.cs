@@ -13,11 +13,38 @@ namespace StickTwin
     {
         internal static string About = "";
 
+        static void Watch(string exe, string[] args, Settings settings)
+        {
+            Log.SetFolder(Log.FolderFor(exe)); About = Log.About(exe, args); if (!settings.NoLog) Log.Start(About);
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += (s, e) =>
+            {
+                Log.Error("Unexpected problem in the window", e.Exception);
+                MessageBox.Show("Something unexpected went wrong:\n\n" + e.Exception.Message + "\n\n" + (Log.On ? "It's in the log. Go to Settings and choose Save log for Claude." : "Turn on the log for Claude in Settings and try again, so there's a record of it."), "StickTwin", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            };
+            AppDomain.CurrentDomain.UnhandledException += (s, e) => Log.Error("StickTwin crashed", e.ExceptionObject as Exception ?? new Exception("unknown"));
+            TaskScheduler.UnobservedTaskException += (s, e) => { Log.Error("Problem in the background", e.Exception); e.SetObserved(); };
+        }
+
         [STAThread]
         static void Main(string[] args)
         {
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            if (SqueezeStart.Wanted(args))
+            {
+                var job = SqueezeStart.Gather(args); if (job == null) return;       // another copy of the app took these files
+                string me = Application.ExecutablePath; var set = Settings.Load(me); set.LookOnly = true; Watch(me, args, set);
+                using (var form = new MainForm(new NoUsb(), set, false, job)) Application.Run(form);
+                Log.Stop(); return;
+            }
+            if (!Rights.Admin)
+            {
+                // Working with whole drives needs administrator rights, so ask Windows for them now.
+                try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Application.ExecutablePath, string.Join(" ", args)) { UseShellExecute = true, Verb = "runas" }); }
+                catch (System.ComponentModel.Win32Exception) { MessageBox.Show("StickTwin needs administrator rights to work with USB drives. Open it again and choose Yes.", "StickTwin"); }
+                return;
+            }
             bool fresh, tray = Array.IndexOf(args, "--tray") >= 0;
             using (var show = new EventWaitHandle(false, EventResetMode.AutoReset, "StickTwin.Show"))
             using (var one = new Mutex(true, "StickTwin.SingleInstance", out fresh))
@@ -31,15 +58,7 @@ namespace StickTwin
                 string exe = Application.ExecutablePath;
                 Updater.CleanUp(exe); Install.SyncVersion(exe);
                 try { foreach (var f in Directory.GetFiles(Path.GetTempPath(), "sticktwin-open-*.img")) File.Delete(f); } catch (Exception) { }
-                var settings = Settings.Load(exe); Log.SetFolder(Log.FolderFor(exe)); About = Log.About(exe, args); if (!settings.NoLog) Log.Start(About);
-                Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
-                Application.ThreadException += (s, e) =>
-                {
-                    Log.Error("Unexpected problem in the window", e.Exception);
-                    MessageBox.Show("Something unexpected went wrong:\n\n" + e.Exception.Message + "\n\n" + (Log.On ? "It's in the log. Go to Settings and choose Save log for Claude." : "Turn on the log for Claude in Settings and try again, so there's a record of it."), "StickTwin", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                };
-                AppDomain.CurrentDomain.UnhandledException += (s, e) => Log.Error("StickTwin crashed", e.ExceptionObject as Exception ?? new Exception("unknown"));
-                TaskScheduler.UnobservedTaskException += (s, e) => { Log.Error("Problem in the background", e.Exception); e.SetObserved(); };
+                var settings = Settings.Load(exe); Watch(exe, args, settings); ShellMenu.Follow(exe);
                 using (var form = new MainForm(new WindowsDrives(), settings, tray))
                 {
                     var wait = ThreadPool.RegisterWaitForSingleObject(show, (s, t) => { try { form.BeginInvoke((Action)form.Reveal); } catch (InvalidOperationException) { } }, null, -1, false);
@@ -72,8 +91,9 @@ namespace StickTwin
         List<UsbDrive> found = new List<UsbDrive>(); HashSet<string> present; readonly Queue<AutoBackup> due = new Queue<AutoBackup>();
         CancellationTokenSource running; bool updating, closeWhenDone, exiting, visibleOk, ready, big;
 
-        public MainForm(IDriveProvider provider, Settings settings, bool startHidden = false)
+        public MainForm(IDriveProvider provider, Settings settings, bool startHidden = false, SqueezeStart squeeze = null)
         {
+            this.squeeze = squeeze;
             drives = provider; this.settings = settings; visibleOk = !startHidden; Theme.Dark = settings.IsDark;
             SuspendLayout();
             AutoScaleDimensions = new SizeF(96, 96); AutoScaleMode = AutoScaleMode.Dpi;
@@ -86,11 +106,11 @@ namespace StickTwin
             update = new LinkLabel { Location = new Point(14, 590), Size = new Size(170, 48), LinkBehavior = LinkBehavior.HoverUnderline };
             update.LinkClicked += (s, e) => { if (available != null) InstallUpdate(); else CheckForUpdate(true); }; side.Controls.Add(update);
 
-            BuildClone(); BuildSave(); BuildWrite(); BuildGet(); BuildMulti(); BuildMount(); BuildOpen(); BuildFormat(); BuildHealth(); BuildSpeed(); BuildAuto(); BuildHistory(); BuildSettings();
+            BuildClone(); BuildSave(); BuildWrite(); BuildGet(); BuildMulti(); BuildMount(); BuildOpen(); BuildSqueeze(); BuildFormat(); BuildHealth(); BuildSpeed(); BuildAuto(); BuildHistory(); BuildSettings();
             for (int i = 0; i < pages.Count; i++)
             {
                 var p = pages[i];
-                var b = new Btn { Text = p.Name, Tag = "nav", Location = new Point(8, 56 + i * 40), Size = new Size(172, 37), TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(6, 0, 0, 0) };
+                var b = new Btn { Text = p.Name, Tag = "nav", Location = new Point(8, 54 + (squeeze != null ? 0 : i) * 37), Size = new Size(172, 35), Visible = squeeze == null || p.Name == "Compress", TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(6, 0, 0, 0) };
                 b.FlatStyle = FlatStyle.Flat; b.FlatAppearance.BorderSize = 0; b.Click += (s, e) => ShowPage(p); nav.Add(b); side.Controls.Add(b); Controls.Add(p.Body);
             }
             hint = new Label { Location = new Point(208, 506), Size = new Size(400, 46), Tag = "soft", TextAlign = ContentAlignment.MiddleLeft };
@@ -109,11 +129,11 @@ namespace StickTwin
 
             settle.Tick += (s, e) => { settle.Stop(); if (running == null && !updating) Reload(); };
             ResumeLayout(false); PerformAutoScale(); FixRows();
-            Paint_(); ShowUpdateLink(); ShowPage(pages[0]);
+            Paint_(); ShowUpdateLink(); ShowPage(squeeze != null ? pages.First(p => p.Name == "Compress") : pages[0]); if (squeeze != null) { Text = "StickTwin – Compress"; update.Visible = false; }
             FormClosing += OnClosingForm; FormClosed += (s, e) => { tray.Visible = false; tray.Dispose(); };
             AllowDrop = true;
             DragEnter += (s, e) => { if (running == null && e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effect = DragDropEffects.Copy; };
-            DragDrop += (s, e) => { var f = (string[])e.Data.GetData(DataFormats.FileDrop); if (f.Length > 0 && File.Exists(f[0])) { imageIn = f[0]; ShowPage(pages.First(p => p.Name == "Restore")); Sync(); } };
+            DragDrop += (s, e) => { var f = (string[])e.Data.GetData(DataFormats.FileDrop); if (page.Name == "Compress") { AddSqueeze(f); return; } if (f.Length > 0 && File.Exists(f[0])) { imageIn = f[0]; ShowPage(pages.First(p => p.Name == "Restore")); Sync(); } };
         }
 
         protected override void SetVisibleCore(bool v)
@@ -125,8 +145,9 @@ namespace StickTwin
         {
             base.OnHandleCreated(e); Theme.TitleBar(this);
             if (ready) return; ready = true;
-            BeginInvoke((Action)(() => { TrayState(); Reload(); CheckForUpdate(false); }));
+            BeginInvoke((Action)(() => { if (squeeze != null) { StartSqueeze(); return; } TrayState(); Reload(); CheckForUpdate(false); }));
         }
+        readonly SqueezeStart squeeze;       // set for the small Compress window
         public void Reveal() { visibleOk = true; Show(); if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal; Activate(); BringToFront(); }
         void TrayState() { tray.Visible = settings.Auto.Count > 0; }
 
@@ -459,6 +480,62 @@ namespace StickTwin
             };
         }
 
+        // ---- compress
+        ListBox sqFiles; ComboBox sqMode, sqHow, sqHeight, sqCodec; NumericUpDown sqMB; Label sqMBText, sqTo, sqAiNote; CheckBox sqGpu, sqLock; TextBox sqWish; Button sqAsk, sqRemove; string sqFolder; static bool test = false;
+        void BuildSqueeze()
+        {
+            var p = NewPage("Compress", "Make files smaller", "Shrinks videos, photos and music, makes zip and 7z files, and extracts archives. Your originals are never changed or deleted.", "Compress"); p.Y = 82;
+            Head(p, "Files"); int y = p.Y; sqFiles = Add(p, new ListBox { IntegralHeight = false, BorderStyle = BorderStyle.FixedSingle, SelectionMode = SelectionMode.MultiExtended, HorizontalScrollbar = true }, 108, 8, L, 450);
+            SmallButton(p, "Add files", 468, y, 120, () => { using (var d = new OpenFileDialog { Title = "Choose files", Multiselect = true, Filter = "All files|*.*" }) if (d.ShowDialog(this) == DialogResult.OK) AddSqueeze(d.FileNames); });
+            SmallButton(p, "Add folder", 468, y + 38, 120, () => { using (var d = new FolderBrowserDialog { Description = "Choose a folder" }) if (d.ShowDialog(this) == DialogResult.OK) AddSqueeze(new[] { d.SelectedPath }); });
+            sqRemove = SmallButton(p, "Remove", 468, y + 76, 120, () => { foreach (var x in (sqFiles.SelectedItems.Count > 0 ? sqFiles.SelectedItems : (System.Collections.IList)sqFiles.Items).Cast<object>().ToList()) sqFiles.Items.Remove(x); SqueezeState(); });
+            Head(p, "What to make"); y = p.Y; Func<int, int, string, string[], ComboBox> combo = (x, w, n, items) => { var c = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, Location = new Point(x, y), Size = new Size(w, 30), AccessibleName = n }; c.Items.AddRange(items); c.SelectedIndex = 0; c.SelectedIndexChanged += (s, e) => SqueezeState(); p.Body.Controls.Add(c); return c; };
+            sqMode = combo(L, 290, "What to make", new[] { "Smaller videos, photos and music", "Zip file (opens anywhere)", "7z file (usually smallest)", "Extract archives" });
+            sqHow = combo(304, 160, "How small", new[] { "High quality", "Balanced", "Smallest", "Fit a size" }); sqHow.SelectedIndex = 1; sqMB = new NumericUpDown { Minimum = 1, Maximum = 100000, Value = 10, Location = new Point(474, y + 1), Size = new Size(72, 26), AccessibleName = "Size in MB" }; sqMBText = new Label { Text = "MB", Location = new Point(550, y + 4), Size = new Size(38, 24) }; p.Body.Controls.Add(sqMB); p.Body.Controls.Add(sqMBText); y += 38;
+            sqHeight = combo(L, 190, "Video size", new[] { "Keep video size", "1080p at most", "720p at most", "480p at most" }); sqCodec = combo(204, 200, "Video format", new[] { "H.264 (plays anywhere)", "H.265 (smaller, slower)" });
+            sqGpu = new Chk { Text = "Use graphics card", Location = new Point(416, y + 2), Size = new Size(172, 26) }; p.Body.Controls.Add(sqGpu); sqLock = new Chk { Text = "Lock it with a password", Location = new Point(L, y + 2), Size = new Size(300, 26) }; p.Body.Controls.Add(sqLock); p.Y = y + 40;
+            Head(p, "Save in"); sqTo = FileRow(p, "Change folder", () => { using (var d = new FolderBrowserDialog { Description = "Where should the new files go?" }) if (d.ShowDialog(this) == DialogResult.OK) { sqFolder = d.SelectedPath; SqueezeState(); } });
+            Head(p, "Ask AI (optional)"); y = p.Y; sqWish = Add(p, new TextBox { MaxLength = 500, AccessibleName = "What you want" }, 28, 8, L, 450); sqAsk = SmallButton(p, "Ask", 468, y - 2, 120, AskSqueeze);
+            sqWish.KeyDown += (s, e) => { if (e.KeyCode == Keys.Enter && sqAsk.Enabled) { e.SuppressKeyPress = true; AskSqueeze(); } };
+            sqAiNote = Add(p, new Label { Tag = "soft", AutoEllipsis = true }, 42, 0, 2, 586);
+            p.Missing = () => sqFiles.Items.Count == 0 ? "Add the files you want to compress." : sqMode.SelectedIndex == 3 && !sqFiles.Items.Cast<string>().Any(Squeeze.IsArchive) ? "Add a zip, 7z, rar or other archive." : null;
+            p.Prepare = () =>
+            {
+                var j = new SqueezeJob { Files = sqFiles.Items.Cast<string>().ToList(), Mode = (SqueezeMode)sqMode.SelectedIndex, Quality = (Quality)sqHow.SelectedIndex, TargetMB = (int)sqMB.Value, Height = new[] { 0, 1080, 720, 480 }[sqHeight.SelectedIndex], H265 = sqCodec.SelectedIndex == 1, Gpu = sqGpu.Checked, Folder = sqFolder };
+                if ((j.Mode == SqueezeMode.Zip || j.Mode == SqueezeMode.SevenZip) && sqLock.Checked && (j.Password = Ask.Password(this, true)) == null) return null;
+                if (j.Password != null && Squeeze.PasswordProblem(j.Mode, j.Password) != null) { Tell(Squeeze.PasswordProblem(j.Mode, j.Password)); return null; }
+                return (pr, c) => Squeezed(j, Squeeze.Run(j, pr, c, why => { string pw = null; Invoke((Action)(() => pw = Ask.Password(this, false, why))); return pw; }));
+            };
+            SqueezeState(); AiState();
+        }
+        Outcome Squeezed(SqueezeJob j, SqueezeResult r)
+        {
+            var o = new Outcome { Ok = r.Bad.Count == 0 }; var notes = r.Bad.Concat(r.Skipped.Take(3)).ToList(); if (r.Skipped.Count > 3) notes.Add("and " + (r.Skipped.Count - 3) + " more left alone");
+            if (r.Made == 0) { o.Head = r.Bad.Count > 0 ? "It didn't work" : "Nothing needed doing"; o.More = string.Join(". ", notes.ToArray()); return o; }
+            string where = r.Out.Count == 1 ? "Saved as " + Path.GetFileName(r.Out[0]) + "." : "Saved " + r.Out.Count + " files."; bool smaller = r.After < r.Before;
+            o.Head = j.Mode == SqueezeMode.Extract ? "Extracted " + StickTwin.Text.Size(r.After) : "Done. " + StickTwin.Text.Size(r.Before) + " became " + StickTwin.Text.Size(r.After) + (smaller && r.Before > 0 ? ", " + (int)Math.Round(100 - 100.0 * r.After / r.Before) + "% smaller." : ".");
+            if (r.Bad.Count > 0) o.Head = "Finished, but some files had problems"; o.More = where + (j.Mode != SqueezeMode.Extract && j.Mode != SqueezeMode.Smaller && r.After > r.Before * 0.95 ? " These files don't pack well. For videos and photos, use the first choice instead." : "") + (notes.Count > 0 ? " " + string.Join(". ", notes.ToArray()) + "." : "");
+            string show = r.Out[0]; BeginInvoke((Action)(() => { try { if (squeeze != null && squeeze.Go) System.Diagnostics.Process.Start("explorer.exe", "/select,\"" + show + "\""); } catch (Exception) { } })); return o;
+        }
+        void AddSqueeze(IEnumerable<string> f) { foreach (var x in f) if ((File.Exists(x) || Directory.Exists(x)) && !sqFiles.Items.Contains(x)) sqFiles.Items.Add(x); SqueezeState(); }
+        void SqueezeState()
+        {
+            if (sqTo == null || sqLock == null) return; int m = sqMode.SelectedIndex; sqHeight.Visible = sqCodec.Visible = sqGpu.Visible = m == 0; sqLock.Visible = m == 1 || m == 2; sqHow.Visible = m != 3; sqMB.Visible = sqMBText.Visible = m == 0 && sqHow.SelectedIndex == 3;
+            if (m != 0 && sqHow.SelectedIndex == 3) sqHow.SelectedIndex = 1; pages.First(x => x.Name == "Compress").Action = m == 3 ? "Extract" : "Compress"; sqTo.Text = sqFolder ?? (m == 3 ? "A new folder next to each archive" : "Next to the original files"); sqRemove.Enabled = sqFiles.Items.Count > 0; Sync();
+        }
+        void AiState() { if (sqAsk == null) return; sqAsk.Enabled = sqWish.Enabled = settings.Ai; sqAiNote.Text = settings.Ai ? "Say what you want, like “small enough for Discord”. The AI on this PC picks the settings above, and you check them before you start." : "Turn on LM Studio in Settings to ask in your own words, like “small enough for Discord”."; }
+        async void AskSqueeze()
+        {
+            if (running != null) return; string server = settings.AiServer ?? LocalAi.Default, wish = sqWish.Text; var files = sqFiles.Items.Cast<string>().Select(f => Path.GetFileName(f) + (Directory.Exists(f) ? " (folder)" : File.Exists(f) ? " (" + StickTwin.Text.Size(new FileInfo(f).Length) + ")" : "")).ToList(); Log.Click("Asked the AI"); sqAsk.Enabled = false; sqAiNote.Text = "Thinking… The first answer can take a while if the model has to load.";
+            try
+            {
+                var a = await Task.Run(() => LocalAi.Advise(server, wish, files)); if (IsDisposed) return;
+                sqMode.SelectedIndex = (int)a.Mode; if (a.Mode != SqueezeMode.Extract) sqHow.SelectedIndex = a.Mode != SqueezeMode.Smaller && a.Quality == Quality.Fit ? 1 : (int)a.Quality; sqMB.Value = a.Quality == Quality.Fit ? a.SizeMB : sqMB.Value; sqHeight.SelectedIndex = Array.IndexOf(new[] { 0, 1080, 720, 480 }, a.Height); sqCodec.SelectedIndex = a.H265 ? 1 : 0; AiState(); sqAiNote.Text = "AI: " + a.Reply;
+            }
+            catch (Exception e) { if (IsDisposed) return; Log.Error("Asking the AI", e); AiState(); sqAiNote.Text = e.Message; }
+        }
+        void StartSqueeze() { AddSqueeze(squeeze.Files); sqMode.SelectedIndex = (int)squeeze.Mode; if (squeeze.Mode == SqueezeMode.Smaller && sqFiles.Items.Count > 0 && !sqFiles.Items.Cast<string>().Any(f => Directory.Exists(f) || Squeeze.IsMedia(f))) sqMode.SelectedIndex = 1; if (squeeze.Mode == SqueezeMode.SevenZip) sqHow.SelectedIndex = 2; if (squeeze.Go) Begin(); }
+
         void BuildFormat()
         {
             var p = NewPage("Format", "Format or repair a USB", "Turns any USB back into a normal empty one: full, broken, start-up or half-copied. Everything on it is erased.", "Format");
@@ -585,7 +662,12 @@ namespace StickTwin
             var p = NewPage("Settings", "Settings", "Changes are saved right away.", null);
             var dark = Check(p, "Dark theme", Theme.Dark); dark.CheckedChanged += (s, e) => { settings.Dark = dark.Checked; settings.Save(); Theme.Dark = dark.Checked; Theme.TitleBar(this); Paint_(); };
             var sound = Check(p, "Play a sound and show a message when a job finishes", !settings.Quiet); sound.CheckedChanged += (s, e) => { settings.Quiet = !sound.Checked; settings.Save(); };
-            p.Y += 6; Head(p, "Eject a USB"); int y = p.Y; ejectDrive = Pick(p, 450);
+            var menu = Check(p, "Add StickTwin to the right-click menu, for compressing and extracting", !test && ShellMenu.IsOn);
+            menu.Click += (s, e) => { try { ShellMenu.Set(exe, menu.Checked); Say(menu.Checked ? "Added to the right-click menu" : "Removed from the right-click menu", menu.Checked ? "On Windows 11, right-click a file and choose Show more options to see it." : "", Theme.Ink); } catch (Exception x) { menu.Checked = !menu.Checked; Log.Error("Right-click menu", x); Tell("That didn't work: " + x.Message); } };
+            int ay = p.Y; var ai = Check(p, "Use AI from LM Studio at this address:", settings.Ai); ai.Width = 290; ai.CheckedChanged += (s, e) => { settings.Ai = ai.Checked; settings.Save(); AiState(); };
+            var at = new TextBox { Text = settings.AiServer ?? LocalAi.Default, Location = new Point(300, ay), Size = new Size(160, 26), AccessibleName = "LM Studio address" }; p.Body.Controls.Add(at); at.TextChanged += (s, e) => { settings.AiServer = at.Text.Trim() == "" ? null : at.Text.Trim(); }; at.Leave += (s, e) => settings.Save();
+            SmallButton(p, "Test", 468, ay - 3, 120, async () => { string server = at.Text.Trim(); Say("Looking for LM Studio…", "", Theme.Ink); try { string m = await Task.Run(() => LocalAi.FindModel(server)); Say("LM Studio is ready", "Model: " + m, Theme.Good); } catch (Exception x) { Log.Error("LM Studio", x); Say("LM Studio isn't ready", x.Message, Theme.Danger); } });
+            p.Y += 10; Head(p, "Eject a USB"); int y = p.Y; ejectDrive = Pick(p, 450);
             SmallButton(p, "Eject", 468, y, 120, () =>
             {
                 var d = ejectDrive.Drive; if (d == null || running != null) return; Cursor = Cursors.WaitCursor; string why;
@@ -740,7 +822,7 @@ namespace StickTwin
             var progress = new LoggedProgress(new Progress<Progress>(ShowProgress)); drives.KeepAwake(true); Outcome o; bool stopped = false;
             var began = DateTime.Now; Log.Info("----- " + what + " started -----");
             try { o = await Task.Run(() => work(progress, token)); }
-            catch (OperationCanceledException) { stopped = true; o = new Outcome { Ok = false, Head = "Cancelled", More = page.Name == "Back up" || what == "Auto backup" || what == "Speed test" || what == "Open a backup" ? "Nothing on the USB changed." : "A USB being erased may be blank or incomplete. Use Format to fix it, or start again." }; }
+            catch (OperationCanceledException) { stopped = true; o = new Outcome { Ok = false, Head = "Cancelled", More = page.Name == "Back up" || what == "Auto backup" || what == "Compress" || what == "Speed test" || what == "Open a backup" ? what == "Compress" ? "Your original files weren't changed." : "Nothing on the USB changed." : "A USB being erased may be blank or incomplete. Use Format to fix it, or start again." }; }
             catch (Exception e) { Log.Error(what + " failed", e); o = new Outcome { Ok = false, Head = "It didn't work", More = e.Message }; }
             Log.Info("----- " + what + " " + (stopped ? "cancelled" : o.Ok ? "finished" : "FAILED") + " after " + (int)(DateTime.Now - began).TotalSeconds + " s -----\n" + o.Head + "\n" + o.More);
             if (!o.Ok && !stopped) await Task.Run(() => Log.WindowsEvents(began));
@@ -748,7 +830,7 @@ namespace StickTwin
             if (IsDisposed) return;
             if (!o.Quiet) settings.Note(what, o.Head + (o.More == "" ? "" : " " + o.More.Replace("\n", " ")), o.Ok);
             if (closeWhenDone) { exiting = true; Close(); return; }
-            settle.Stop(); settle.Start(); Sync(); bar.Value = o.Ok && !o.Quiet ? 1 : 0; Say(o.Head, o.More, o.Ok ? Theme.Good : stopped ? Theme.Ink : Theme.Danger); OfferLog(!o.Ok && !stopped && Log.On);
+            if (squeeze == null) { settle.Stop(); settle.Start(); } Sync(); bar.Value = o.Ok && !o.Quiet ? 1 : 0; Say(o.Head, o.More, o.Ok ? Theme.Good : stopped ? Theme.Ink : Theme.Danger); OfferLog(!o.Ok && !stopped && Log.On);
             if (!settings.Quiet && !o.Quiet && !stopped)
             {
                 (o.Ok ? System.Media.SystemSounds.Asterisk : System.Media.SystemSounds.Hand).Play();
@@ -760,7 +842,7 @@ namespace StickTwin
         void ShowProgress(Progress p)
         {
             if (!updating && (running == null || running.IsCancellationRequested)) return;
-            double f = p.Total > 0 ? (double)p.Done / p.Total : 0; bar.Value = f; bool bytes = p.Total > 0 && p.Phase != "Testing speed" && !p.Phase.Contains("test data") && p.Phase != "Reading it back";
+            double f = p.Total > 0 ? (double)p.Done / p.Total : 0; bar.Value = f; bool bytes = p.Total > 0 && !p.Plain && p.Phase != "Testing speed" && !p.Phase.Contains("test data") && p.Phase != "Reading it back";
             Say(p.Phase + (p.Total > 0 ? "  " + (int)(f * 100) + "%" : "…"), (bytes ? StickTwin.Text.Size(p.Done) + " of " + StickTwin.Text.Size(p.Total) + (p.BytesPerSecond > 0 ? "  ·  " + StickTwin.Text.Size((long)p.BytesPerSecond) + "/s" : "") : "")
                 + (p.Left.HasValue && p.Phase != "Testing speed" ? (bytes ? "  ·  " : "") + "about " + StickTwin.Text.Time(p.Left.Value) + " left" : ""), Theme.Ink);
         }
@@ -774,7 +856,7 @@ namespace StickTwin
 
         void OnClosingForm(object s, FormClosingEventArgs e)
         {
-            if (settings.Auto.Count > 0 && !exiting && !updating && e.CloseReason == CloseReason.UserClosing)
+            if (squeeze == null && settings.Auto.Count > 0 && !exiting && !updating && e.CloseReason == CloseReason.UserClosing)
             {
                 e.Cancel = true; Hide();
                 if (!settings.ToldTray) { settings.ToldTray = true; settings.Save(); tray.ShowBalloonTip(5000, "StickTwin is still running", "It's waiting to back up your USB. Right-click this icon to exit.", ToolTipIcon.Info); }
@@ -785,7 +867,7 @@ namespace StickTwin
             if (AskCancel()) { if (running == null) BeginInvoke((Action)Close); else closeWhenDone = true; } else exiting = false;
         }
 
-        protected override void WndProc(ref Message m) { base.WndProc(ref m); if (m.Msg == WM_DEVICECHANGE && ready) { settle.Stop(); settle.Start(); } }
+        protected override void WndProc(ref Message m) { base.WndProc(ref m); if (m.Msg == WM_DEVICECHANGE && ready && squeeze == null) { settle.Stop(); settle.Start(); } }
 
         // ---------------------------------------------------------------- updates
         void ShowUpdateLink()
@@ -820,6 +902,7 @@ namespace StickTwin
         }
 
         // ---------------------------------------------------------------- for the tests
+        internal static void Testing() { test = true; }
         internal int PageCount { get { return pages.Count; } }
         internal void TestPage(int i) { ShowPage(pages[i]); }
         internal void TestFill(List<UsbDrive> d) { found = d; Fill(); if (cloneTo.Items.Count > 0) cloneTo.SetItemChecked(0, true); imageOut = @"D:\Backups\usb-backup.img.gz"; speedText.Text = Speed(new SpeedResult { Read = 142e6, Write = 61e6, SmallRead = 9.1e6, SmallWrite = 2.3e6 }); Sync(); }

@@ -14,11 +14,11 @@ static class Tests
         string dir = Path.Combine(Path.GetTempPath(), "sticktwin-test"); Directory.CreateDirectory(dir);
         try
         {
-            Logs(dir); Updates(dir); Basics(dir); Downloads(dir); if (a.Contains("--net")) Sites();
+            MainForm.Testing(); Logs(dir); Updates(dir); Basics(dir); Downloads(dir); Smart(dir); if (a.Contains("--disks")) Compress(dir, a[0]); if (a.Contains("--net")) Sites();
             if (a.Contains("--shots")) Shots(Path.GetFullPath("out/shots"));
             if (a.Contains("--disks")) { Launch(dir, a[0]); Disks(dir); }
         }
-        catch (Exception e) { Ok(false, "unexpected: " + e); }
+        catch (Exception e) { Ok(false, "unexpected: " + e); string l = Log.Bundle("", 20000, 1); Console.WriteLine(l.Substring(Math.Max(0, l.Length - 3500))); }
         Console.WriteLine(fails == 0 ? "ALL PASS" : fails + " FAILED");
         return fails == 0 ? 0 : 1;
     }
@@ -218,6 +218,47 @@ static class Tests
         Thread.Sleep(20); File.WriteAllText(Path.Combine(f, "StickTwin log 9998.txt"), "cut off here"); Log.Start("three"); Ok(all().Contains("didn't close normally"), "a crash is noticed next time"); Log.Stop(); File.Delete(Path.Combine(f, "StickTwin log 9998.txt"));
         for (int i = 0; i < 25; i++) { Log.Start("s" + i); Log.Stop(); Thread.Sleep(3); } Ok(Directory.GetFiles(f).Length == 20, "only the last 20 logs are kept");
         Log.Start("big"); string line = new string('x', 100000); for (int i = 0; i < 120; i++) Log.Info(line); Ok(Directory.GetFiles(f).All(x => new FileInfo(x).Length < 6 << 20) && Log.Bundle("", 60000, 1).Length < 70000, "logs stay a sensible size"); Log.DeleteAll(); Ok(Log.On && Directory.GetFiles(f).Length == 1, "logs can be deleted");
+    }
+    static void Smart(string dir)
+    {
+        var r = LocalAi.Read("<think>{hmm}</think>Sure! {\"mode\":\"smaller\",\"quality\":\"fit\",\"size_mb\":10,\"height\":720,\"h265\":false,\"reply\":\"Fits Discord.\"}"); Ok(r.Mode == SqueezeMode.Smaller && r.Quality == Quality.Fit && r.SizeMB == 10 && r.Height == 720 && r.Reply == "Fits Discord.", "AI answer is understood");
+        r = LocalAi.Read("{\"mode\":\"format c:\",\"quality\":\"fit\",\"size_mb\":-5,\"height\":99999,\"h265\":true,\"reply\":\"x\"}"); Ok(r.Mode == SqueezeMode.Smaller && r.Quality == Quality.Balanced && r.Height == 0, "odd AI values are ignored"); Ok(Err(() => LocalAi.Read("I can't do that")) != null, "an AI answer without settings is refused");
+        int port = 24000 + new Random().Next(2000); string asked = ""; var web = new HttpListener(); web.Prefixes.Add("http://127.0.0.1:" + port + "/"); web.Start();
+        new Thread(() => { try { while (true) { var c = web.GetContext(); string a = "{\"data\":[{\"id\":\"text-embed-x\"},{\"id\":\"my-model\"}]}"; if (c.Request.HttpMethod == "POST") { asked = new StreamReader(c.Request.InputStream).ReadToEnd(); a = "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"mode\\\":\\\"zip\\\",\\\"quality\\\":\\\"small\\\",\\\"size_mb\\\":0,\\\"height\\\":0,\\\"h265\\\":false,\\\"reply\\\":\\\"ok\\\"}\"}}]}"; } var b = Encoding.UTF8.GetBytes(a); c.Response.OutputStream.Write(b, 0, b.Length); c.Response.Close(); } } catch (Exception) { } }) { IsBackground = true }.Start();
+        r = LocalAi.Advise("http://127.0.0.1:" + port, "tiny \"é\"", new[] { "a.docx (2 MB)" }); Ok(r.Mode == SqueezeMode.Zip && r.Quality == Quality.Small && asked.Contains("my-model") && asked.Contains("a.docx"), "AI is asked through LM Studio's address"); web.Close();
+        Ok((Err(() => LocalAi.FindModel("http://127.0.0.1:" + port)) ?? "").Contains("isn't answering"), "LM Studio being closed is explained");
+        Ok(SqueezeStart.Wanted(new[] { "--zip", "x" }) && !SqueezeStart.Wanted(new[] { "--tray" }), "right-click commands are recognised");
+    }
+    static string Ff(string args) { string o; var c = CancellationToken.None; if (Exec.Run(Tool.Ffmpeg(new Progress<Progress>(), c), "-hide_banner -y " + args, null, null, c, out o) != 0) throw new Exception(o); return o; }
+    static void Compress(string dir, string app)
+    {
+        string d = Path.Combine(dir, "squeeze é"); if (Directory.Exists(d)) Directory.Delete(d, true); Directory.CreateDirectory(d); var pr = new Progress<Progress>(); var c = CancellationToken.None; Func<string, string> at = n => Path.Combine(d, n);
+        Func<SqueezeJob, SqueezeResult> go = j => { var r = Squeeze.Run(j, pr, c, null); foreach (var x in r.Bad.Concat(r.Skipped)) Console.WriteLine("  " + x); return r; };
+        string movie = at("My film.mp4"), ff = Tool.Ffmpeg(pr, c); Ff("-f lavfi -i testsrc2=s=1280x720:r=30:d=12 -f lavfi -i sine=440:d=12 -vf noise=alls=12:allf=t -c:v libx264 -crf 8 -preset ultrafast -pix_fmt yuv420p -c:a aac " + Exec.Q(movie)); long big = new FileInfo(movie).Length;
+        var s = go(new SqueezeJob { Files = { movie } }); Ok(s.Made == 1 && s.After < big && Path.GetFileName(s.Out[0]) == "My film (small).mp4" && new FileInfo(movie).Length == big, "video made smaller: " + Text.Size(big) + " to " + Text.Size(s.After));
+        var i = Squeeze.Probe(ff, s.Out[0], c); Ok(i.Height == 720 && i.Audio && Math.Abs(i.Seconds - 12) < 0.3, "smaller video keeps its size, length and sound");
+        foreach (bool h in new[] { false, true }) { s = go(new SqueezeJob { Files = { movie }, Quality = Quality.Fit, TargetMB = 2, H265 = h }); Ok(s.Made == 1 && s.After <= 2000000 && s.After > 700000, "video fits 2 MB" + (h ? " in H.265" : "") + ": " + Text.Size(s.After)); }
+        s = go(new SqueezeJob { Files = { movie }, Height = 480, Gpu = true }); Ok(s.Made == 1 && Squeeze.Probe(ff, s.Out[0], c).Height == 480, "video shrunk to 480p, with the processor when there's no graphics card");
+        Ff("-i " + Exec.Q(movie) + " -frames:v 1 " + Exec.Q(at("photo.png"))); Ff("-f lavfi -i sine=300:d=20 " + Exec.Q(at("song.wav"))); Ff("-i " + Exec.Q(at("photo.png")) + " -frames:v 1 " + Exec.Q(at("web.webp")));
+        s = go(new SqueezeJob { Files = { at("photo.png"), at("song.wav") } }); Ok(s.Made == 2 && s.Out[0].EndsWith(".jpg") && s.Out[1].EndsWith(".mp3"), "photo and music made smaller, " + Text.Size(s.Before) + " to " + Text.Size(s.After));
+        File.WriteAllText(at("notes.txt"), string.Concat(Enumerable.Repeat("hello there ", 50000))); s = go(new SqueezeJob { Files = { at("notes.txt") } }); Ok(s.Made == 0 && s.Skipped.Count == 1, "a text file isn't treated as a video");
+        Directory.CreateDirectory(at(@"stuff\inner")); File.WriteAllText(at(@"stuff\inner\ünï.txt"), "deep"); var both = new List<string> { at("stuff"), at("notes.txt") };
+        foreach (var m in new[] { SqueezeMode.Zip, SqueezeMode.SevenZip }) foreach (var pw in new[] { null, m == SqueezeMode.Zip ? "p ss\"1%&" : "pä ss\"1" })
+        {
+            s = go(new SqueezeJob { Files = both, Mode = m, Password = pw }); string z = s.Out.FirstOrDefault(), n = m + (pw == null ? "" : " locked"); Ok(s.Made == 1 && File.Exists(z), n + ": packed to " + Text.Size(s.After)); if (z == null) continue; int asks = 0;
+            var u = Squeeze.Run(new SqueezeJob { Files = { z }, Mode = SqueezeMode.Extract }, pr, c, why => { asks++; return asks == 1 ? "wrong" : pw; }); foreach (var x in u.Bad) Console.WriteLine("  " + x);
+            Ok(u.Made == 1 && File.ReadAllText(Path.Combine(u.Out[0], @"stuff\inner\ünï.txt")) == "deep" && File.ReadAllText(Path.Combine(u.Out[0], "notes.txt")).Length == 600000 && asks == (pw == null ? 0 : 2), n + ": extracted again, asked for a password " + asks + " times");
+        }
+        string tool = Tool.Seven(pr, c), o; foreach (var m in new[] { SqueezeMode.Zip, SqueezeMode.SevenZip }) { s = go(new SqueezeJob { Files = { at("notes.txt") }, Mode = m, Password = "abc123" }); Ok(s.Made == 1 && Exec.Run(tool, "t -pabc123 " + Exec.Q(s.Out[0]), null, null, c, out o) == 0 && Exec.Run(tool, "t -pabc124 " + Exec.Q(s.Out[0]), null, null, c, out o) != 0, m + ": the password is exactly what was typed, so other apps can open it"); }
+        Exec.Run(tool, "a -ttar " + Exec.Q(at("t.tar")) + " " + Exec.Q(at("stuff")), null, null, c, out o); Exec.Run(tool, "a -tgzip " + Exec.Q(at("t.tar.gz")) + " " + Exec.Q(at("t.tar")), null, null, c, out o); s = go(new SqueezeJob { Files = { at("t.tar.gz") }, Mode = SqueezeMode.Extract }); Ok(s.Made == 1 && File.Exists(Path.Combine(s.Out[0], @"stuff\inner\ünï.txt")), "tar.gz extracts in one go");
+        File.WriteAllText(at("broken.zip"), "not a zip"); s = Squeeze.Run(new SqueezeJob { Files = { at("broken.zip") }, Mode = SqueezeMode.Extract }, pr, c, null); Ok(s.Made == 0 && s.Bad.Count == 1 && !Directory.Exists(at("broken")), "a broken archive is explained and leaves nothing behind"); Ok(Directory.GetFiles(d, ".sticktwin-*").Length == 0, "no half-made files left");
+
+        string exe = Path.GetFullPath(app); ShellMenu.Set(exe, true); using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Classes\*\shell\StickTwin\shell\2zip\command")) Ok(ShellMenu.IsOn && (k.GetValue("") as string) == "\"" + exe + "\" --zip \"%1\"", "right-click menu added");
+        // what Windows does with three selected files: three starts, one window, one zip
+        string q = at("three"); Directory.CreateDirectory(q); var ps = new List<Process>(); for (int n = 1; n <= 3; n++) { File.WriteAllText(Path.Combine(q, n + ".txt"), "file " + n); ps.Add(Process.Start(new ProcessStartInfo(exe, "--zip \"" + Path.Combine(q, n + ".txt") + "\"") { UseShellExecute = false })); }
+        string want = Path.Combine(q, "three.zip"); for (int w = 0; w < 120 && !File.Exists(want); w++) Thread.Sleep(500); Thread.Sleep(1000); foreach (var x in ps) x.Refresh(); var open = ps.Where(x => !x.HasExited).ToList(); int inside = 0; try { using (var z = System.IO.Compression.ZipFile.OpenRead(want)) inside = z.Entries.Count; } catch (Exception e) { Console.WriteLine("  " + e.Message); }
+        Ok(inside == 3 && open.Count == 1 && open[0].MainWindowTitle.StartsWith("StickTwin – Compress"), "three right-clicked files become one zip in one window (" + inside + " files, " + open.Count + " window)"); foreach (var x in open) { x.CloseMainWindow(); if (!x.WaitForExit(10000)) x.Kill(); } foreach (var x in Process.GetProcessesByName("explorer")) { }
+        ShellMenu.Set(exe, false); Ok(!ShellMenu.IsOn && Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Classes\SystemFileAssociations\.zip\shell\StickTwinExtract") == null, "right-click menu removed"); Directory.Delete(d, true);
     }
     static void MultiBoot(WindowsDrives p, string dir, string v)
     {

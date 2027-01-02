@@ -9,6 +9,8 @@ A USB toolbox for Windows 10 and 11.
 - **Get an OS**: download Linux Mint, Ubuntu, Fedora, Debian and more straight to a start-up USB
 - **Multi-boot**: several systems on one USB with a start-up menu, using [Ventoy](https://www.ventoy.net) (GPLv3), downloaded from its official release
 - **Mount** ISO files and USB drives
+- **Compress** videos, photos and music, make zip and 7z files, and extract archives, using [FFmpeg](https://ffmpeg.org) and [7-Zip](https://www.7-zip.org), downloaded from their official releases
+- Optional right-click menu, and optional AI help from LM Studio on your own PC
 - **Format or repair** a broken or start-up USB
 - **Health test** for bad spots and fake sizes, and a **speed test**
 - **Auto backup** when a chosen USB is plugged in

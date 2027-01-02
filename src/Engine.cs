@@ -46,6 +46,7 @@ namespace StickTwin
         public long Done, Total;
         public double BytesPerSecond;
         public TimeSpan? Left;
+        public bool Plain;           // Done and Total aren't bytes
     }
 
     public class DestResult

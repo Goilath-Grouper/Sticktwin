@@ -155,7 +155,7 @@ namespace StickTwin
             long have = File.Exists(part) ? new FileInfo(part).Length : 0; if (size > 0 && have > size) { File.Delete(part); have = 0; }
             string root = Path.GetPathRoot(Path.GetFullPath(folder));
             if (size > 0 && !root.StartsWith(@"\\")) try { long free = new DriveInfo(root).AvailableFreeSpace; if (free < size - have + (100 << 20)) throw new CloneException("Not enough room for the download. It needs " + Text.Size(size - have) + " and " + root + " has " + Text.Size(free) + " free."); } catch (ArgumentException) { }
-            var m = new Meter("Downloading " + f.Name, progress); int fails = 0; Log.Info("Downloading " + f.Url + ", " + size + " bytes, " + have + " already here");
+            var m = new Meter("Downloading " + (f.Name == "ffmpeg.zip" ? "the video tool (only once)" : f.Name.StartsWith("7z") ? "the zip tool (only once)" : f.Name), progress); int fails = 0; Log.Info("Downloading " + f.Url + ", " + size + " bytes, " + have + " already here");
             while (size <= 0 || have < size)
             {
                 cancel.ThrowIfCancellationRequested(); long before = have;

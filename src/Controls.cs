@@ -95,11 +95,11 @@ namespace StickTwin
             return new Form { Text = title, ClientSize = new Size(400, h), FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, ShowInTaskbar = false, StartPosition = FormStartPosition.CenterParent, Font = new Font("Segoe UI", 9.75f), AutoScaleDimensions = new SizeF(96, 96), AutoScaleMode = AutoScaleMode.Dpi };
         }
         /// <summary>Null when cancelled.</summary>
-        public static string Password(IWin32Window owner, bool make)
+        public static string Password(IWin32Window owner, bool make, string why = null)
         {
             using (var f = Box(owner, make ? "Choose a password" : "Password needed", make ? 210 : 140))
             {
-                var note = new Label { Location = new Point(16, 12), Size = new Size(368, make ? 44 : 24), Text = make ? "You'll need this to open the backup. If you forget it, nobody can get the files back, including this app." : "This backup is locked. Type its password." };
+                var note = new Label { Location = new Point(16, 12), Size = new Size(368, make ? 44 : 24), Text = make ? "You'll need this to open the file. If you forget it, nobody can get the files back, including this app." : why ?? "This backup is locked. Type its password." };
                 var a = new TextBox { Location = new Point(18, make ? 64 : 44), Width = 364, UseSystemPasswordChar = true, AccessibleName = "Password" };
                 var b = new TextBox { Location = new Point(18, 122), Width = 364, UseSystemPasswordChar = true, Visible = make, AccessibleName = "Password again" };
                 var l = new Label { Location = new Point(16, 98), Size = new Size(360, 22), Text = "Type it again", Visible = make };

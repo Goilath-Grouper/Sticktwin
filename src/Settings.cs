@@ -24,7 +24,7 @@ namespace StickTwin
     [DataContract]
     public class Settings
     {
-        [DataMember] public bool? Dark; [DataMember] public bool Quiet; [DataMember] public bool ToldTray; [DataMember] public bool NoLog;
+        [DataMember] public bool? Dark; [DataMember] public bool Quiet; [DataMember] public bool ToldTray; [DataMember] public bool NoLog; [DataMember] public bool Ai; [DataMember] public string AiServer; internal bool LookOnly;
         [DataMember] public List<HistoryItem> History = new List<HistoryItem>();
         [DataMember] public List<AutoBackup> Auto = new List<AutoBackup>();
         string file;
@@ -47,6 +47,7 @@ namespace StickTwin
         }
         public void Save()
         {
+            if (LookOnly) return;
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(file)); string t = file + ".tmp";
